@@ -28,6 +28,38 @@ cargo fmt --all --check && cargo verus fmt --check
 
 An ordinary build erases all ghost code. Verus is not needed to build or test.
 
+## Tests, fuzzing and benchmark
+
+The host tests were written before the executable code (build-order step 2 of the
+design). Until `encode_checkpoint`, `decode_slot`, `recover_exec` and `commit_exec`
+exist, `tests/`, `benches/` and `fuzz/` do not compile; that is the expected RED state.
+
+```sh
+cargo test -p tardis-slot                              # all host tests
+cargo test -p tardis-slot --test slot crash::          # one module
+PROPTEST_CASES=20000 cargo test -p tardis-slot --test slot crash::   # a longer property run
+cargo bench -p tardis-slot --bench encode              # iai-callgrind; needs valgrind
+cd crates/tardis-slot && cargo +nightly fuzz run decode_slot           # arbitrary bytes
+cd crates/tardis-slot && cargo +nightly fuzz run decode_slot_rehashed  # hashes made valid
+```
+
+`tests/slot/` is one test binary:
+
+| Module | Contents |
+|---|---|
+| `sim` | `SimDevice`: buffers unflushed writes; a crash keeps, drops, tears at a byte offset or replaces each with garbage; injects read, write and flush errors; cuts power after n requests |
+| `oracle` | Plain-Rust encoder, decoder and `recover`, sharing no code with the crate |
+| `strategies`, `driver` | proptest generators, and the runner for commit/crash schedules |
+| `sim_self_test` | Tests of the device and the oracle themselves |
+| `codec` | Layout, determinism (I5), round trip, every `DecodeError` |
+| `commit` | Happy path, boundaries, rejected requests, protocol order |
+| `crash` | A crash at every step with every fate; random schedules (I1, I3, I4) |
+| `damage` | Damage to one slot, to both, and commits after damage |
+| `io_errors` | Every read, write and flush failing in turn |
+
+The fuzz crate in `fuzz/` is outside the workspace and needs a nightly toolchain. The
+benchmark needs `iai-callgrind-runner` at the version of the `iai-callgrind` dependency.
+
 ## What is proved
 
 | Invariant | Lemma | Where |

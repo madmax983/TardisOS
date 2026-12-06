@@ -29,3 +29,11 @@ Read `README.md` in this directory first. It has the verify, build and test comm
 - Two formatters: `cargo fmt` for ordinary code, `cargo verus fmt` for `verus!` blocks.
 - Clippy lints the erased code inside `verus!`, so exec functions there need
   `#[must_use]`, `const` and `# Errors` sections like any other.
+
+## Tests
+
+- `tests/slot/` is a single test binary; add a module there, not a new file in `tests/`.
+- The oracle in `tests/slot/oracle.rs` must stay independent: it may use the public
+  types, never `encode_checkpoint`, `decode_slot` or anything in `codec`.
+- `SimDevice::inject` counts requests from the moment the fault is armed.
+- Clippy runs on test code with the same lints as the library.

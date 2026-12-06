@@ -1,0 +1,54 @@
+# iai-callgrind baseline for encode_checkpoint (benches/encode.rs)
+#
+# Command: cargo bench -p tardis-slot --bench encode
+# Date: 2026-12-06
+# rustc 1.97.0 (2d8144b78 2026-07-07)
+# iai-callgrind 0.16.2, valgrind-3.22.0, blake3 1.8.9 (portable, no CPU dispatch)
+# Profile: bench (optimized), host x86_64-unknown-linux-gnu
+#
+# 'Instructions' is the deterministic figure to compare. The cache-hit lines
+# depend on the cache geometry valgrind detects on the host.
+
+encode::checkpoint_encode::encode empty_store:small_cells(0)
+  Instructions:                        5969
+  L1 Hits:                             8357
+  LL Hits:                                4
+  RAM Hits:                              93
+  Total read+write:                    8454
+  Estimated Cycles:                   11632
+encode::checkpoint_encode::encode context_only:task_image(0)
+  Instructions:                       15165
+  L1 Hits:                            19945
+  LL Hits:                                9
+  RAM Hits:                             129
+  Total read+write:                   20083
+  Estimated Cycles:                   24505
+encode::checkpoint_encode::encode one_page:task_image(1)
+  Instructions:                       82694
+  L1 Hits:                           103700
+  LL Hits:                               57
+  RAM Hits:                             320
+  Total read+write:                  104077
+  Estimated Cycles:                  115185
+encode::checkpoint_encode::encode four_pages:task_image(4)
+  Instructions:                      299873
+  L1 Hits:                           401846
+  LL Hits:                              388
+  RAM Hits:                             722
+  Total read+write:                  402956
+  Estimated Cycles:                  429056
+encode::checkpoint_encode::encode sixty_four_pages:task_image(64)
+  Instructions:                     4624107
+  L1 Hits:                          6303583
+  LL Hits:                            14070
+  RAM Hits:                            9687
+  Total read+write:                 6327340
+  Estimated Cycles:                 6712978
+encode::checkpoint_encode::encode thousand_small_cells:small_cells(1000)
+  Instructions:                      728479
+  L1 Hits:                          1018163
+  LL Hits:                             3326
+  RAM Hits:                             941
+  Total read+write:                 1022430
+  Estimated Cycles:                 1067728
+

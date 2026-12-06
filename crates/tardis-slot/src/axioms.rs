@@ -1,19 +1,44 @@
-//! Everything this crate trusts and does not prove. Nothing outside this file is
-//! assumed: there is no `assume`, no `admit`, and no other `axiom` or `external_body`
-//! anywhere else in the crate.
+//! Everything this crate trusts and does not prove.
+//!
+//! Nothing outside this file is assumed: there is no `assume`, no `admit`, and no other
+//! `axiom` or `external_body` anywhere else in the crate. `scripts/verify.sh` enforces
+//! that.
+//!
+//! # The trusted surface, complete
 //!
 //! The design document lists three trusted assumptions about the device:
 //!
 //! 1. A crash only damages sectors that were being written. Other sectors keep their
-//!    contents. Stated as `axiom_crash_spares_unwritten_sectors`.
+//!    contents. Stated as the `axiom fn` `axiom_crash_spares_unwritten_sectors`.
 //! 2. A write is durable once a flush after it returns. Stated as `after_flush`, the
-//!    trusted postcondition of `BlockDevice::flush`, with its consequence for crashes
-//!    proved in `lemma_flush_is_durable`.
-//! 3. The checksum never accepts damaged bytes. Stated as
+//!    postcondition of `BlockDevice::flush`, with its consequence for crashes proved
+//!    in `lemma_flush_is_durable`.
+//! 3. The checksum never accepts damaged bytes. Stated as the `axiom fn`
 //!    `axiom_checksum_rejects_damaged_header`.
 //!
-//! A fourth trusted item is the binding of the executable hash to its specification,
-//! [`hash_exec`].
+//! Beyond those three, the proofs rest on the following and on nothing else:
+//!
+//! 4. [`hash_exec`], the only `external_body` in the crate: the `blake3` crate
+//!    computes a function of its input bytes.
+//! 5. The contract of the [`BlockDevice`](crate::device::BlockDevice) trait. An
+//!    implementation (the virtio-blk driver, the simulated device of the tests) is
+//!    not verified here and is trusted to behave as the contract says: `read_sector`
+//!    returns the current contents and changes nothing, `write_sector` changes one
+//!    sector and records the write as pending, also when it fails, and `flush` is
+//!    assumption 2. `commit_exec` additionally requires a device with no unflushed
+//!    writes, which its caller must ensure: boot, or the previous call returned
+//!    without a device error.
+//! 6. The Verus standard library `vstd`, as for any Verus proof. The executable code
+//!    calls these of its trusted items: `vstd::slice::slice_subrange` and
+//!    `vstd::slice::slice_to_vec` (`external_body` wrappers of `&s[i..j]` and of a
+//!    slice copy), and its specifications of `Vec::new`, `Vec::with_capacity`,
+//!    `Vec::push`, `Vec::extend_from_slice`, `Vec::as_slice`, `Vec::len`,
+//!    `Vec::is_empty`, `<[T; N]>::as_slice`, slice and array indexing, array fill,
+//!    `u64::from_le_bytes`, `Option::is_some` and `Result::ok`.
+//! 7. Verus itself, Z3 and the Rust compiler.
+//!
+//! The derives on the public types (`Clone`, `PartialEq`, `thiserror::Error` and so
+//! on) are not verified, and no verified code calls them.
 //!
 //! # Why the hash is not assumed injective
 //!
@@ -353,6 +378,58 @@ pub proof fn lemma_after_failed_write_wf(s: DevState, t: DevState, lba: nat, dat
             assert(t.pending[k] == s.pending[k]);
         }
     }
+}
+
+/// Everything the proofs use about what a device can be found to hold: exactly the
+/// conclusions of the two crash axioms and nothing more.
+///
+/// Every crash outcome satisfies it (`lemma_crash_obeys_model`), and so do the
+/// persisted contents themselves. `crate::witness` uses it as the candidate meaning of
+/// the uninterpreted crash relation to show that the axioms are consistent.
+pub open spec fn crash_model(s: DevState, c: Seq<u8>) -> bool {
+    &&& c.len() == s.persisted.len()
+    &&& forall|lba: nat|
+        lba < s.sectors() && !s.in_flight(lba) ==> #[trigger] sector(c, lba) == sector(
+            s.persisted,
+            lba,
+        )
+    &&& forall|lba: nat|
+        (lba == 0 || lba == s.slot_sectors) && decode_header(#[trigger] sector(c, lba)) is Some
+            ==> sector(c, lba) == sector(s.persisted, lba) || s.written(lba, sector(c, lba))
+}
+
+/// Every crash outcome obeys `crash_model`: the two crash axioms, for all sectors at
+/// once.
+pub proof fn lemma_crash_obeys_model(s: DevState, c: Seq<u8>)
+    requires
+        s.wf(),
+        crash_possible(s, c),
+    ensures
+        crash_model(s, c),
+{
+    assert forall|lba: nat| lba < s.sectors() && !s.in_flight(lba) implies #[trigger] sector(c, lba)
+        == sector(s.persisted, lba) by {
+        axiom_crash_spares_unwritten_sectors(s, c, lba);
+    }
+    assert forall|lba: nat|
+        (lba == 0 || lba == s.slot_sectors) && decode_header(
+            #[trigger] sector(c, lba),
+        ) is Some implies sector(c, lba) == sector(s.persisted, lba) || s.written(
+        lba,
+        sector(c, lba),
+    ) by {
+        axiom_checksum_rejects_damaged_header(s, c, lba);
+    }
+}
+
+/// A successful flush keeps the device state well formed and leaves it quiescent.
+pub proof fn lemma_after_flush_wf(s: DevState)
+    requires
+        s.wf(),
+    ensures
+        after_flush(s).wf(),
+        after_flush(s).pending.len() == 0,
+{
 }
 
 /// With no write pending, a crash leaves the device exactly as persisted.

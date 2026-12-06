@@ -26,7 +26,18 @@ Read `README.md` in this directory first. It has the verify, build and test comm
   Verus tries to verify the generated `Display` code.
 - `Set` and `Map` in this `vstd` are always finite. `ISet` and `IMap` are the infinite
   ones.
-- Two formatters: `cargo fmt` for ordinary code, `cargo verus fmt` for `verus!` blocks.
+- Two formatters: `cargo fmt` for ordinary code, `verusfmt crates/tardis-slot/src/*.rs`
+  for `verus!` blocks. Never run `cargo verus fmt` without paths: it reformats the
+  tests, the benchmark and the fuzz crate in a style `cargo fmt --check` rejects.
+- A `proof { .. }` block as the last statement of an exec function or block trips
+  `clippy::semicolon_if_nothing_returned`. Write `assert(..) by { .. };` instead.
+- Clippy suggestions Verus cannot take: `%` on `usize` (`is_multiple_of`), `if` to
+  integer (`u64::from(bool)`), `map_or` with closures. Restructure the code instead;
+  `src/slot.rs` rounds up with a multiply-and-compare.
+- A struct or function signature that names a ghost-only type (`Ghost<Seq<DevState>>`)
+  survives erasure, so the type needs an ordinary `use`.
+- Negative controls are cheap and worth doing after a proof goes through easily: add
+  `assert(false)` at the end of the proof and check that Verus rejects it.
 - Clippy lints the erased code inside `verus!`, so exec functions there need
   `#[must_use]`, `const` and `# Errors` sections like any other.
 

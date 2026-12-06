@@ -25,14 +25,13 @@
 //! | [`codec`] | The byte layout as specifications, and lemma 6: invariant I5 |
 //! | [`axioms`] | Everything trusted: the hash binding and the crash model of the device |
 //! | [`device`] | The [`BlockDevice`] trait and its contract |
+//! | [`refine`] | Lemma 7: the device refines the abstract model; the link to lemma 5 |
+//! | [`image`] | [`encode_checkpoint`] and [`decode_slot`], verified against [`codec`] |
+//! | [`slot`] | [`recover_exec`] and [`commit_exec`], verified against [`refine`] |
 //! | [`types`], [`error`] | The executable types and errors of the public API |
 //! | [`witness`] | Proofs that the lemmas and axioms are not vacuous |
 //!
 //! # Executable API
-//!
-//! The types, the errors and the [`BlockDevice`] trait are defined. The four functions
-//! below are the remaining public API. They are specified here and implemented in the
-//! next build step, in a module named `slot` and re-exported from the crate root.
 //!
 //! ```text
 //! pub fn encode_checkpoint(image: &CheckpointImage) -> Result<Vec<u8>, SlotError>;
@@ -66,13 +65,16 @@
 //! that is not strictly ascending ([`SlotError::CellsNotAscending`]), has epoch 0
 //! ([`SlotError::ZeroEpoch`]), does not fit a slot ([`SlotError::TooLarge`]), or whose
 //! epoch is not later than the recovered one ([`SlotError::EpochNotNewer`]). The target
-//! is the slot recovery would not choose, slot A when neither is valid. It then writes
-//! the payload sectors (the last one zero-padded), flushes, writes the header sector,
-//! and flushes again. `Ok(())` is the acknowledgement: the target holds `next` durably.
-//! Whatever it returns and wherever a crash stops it, the other slot is never written,
-//! and the next `recover_exec` returns the pre-commit result or exactly `next`. After
+//! is the slot recovery would not choose, slot A when neither is valid. If the target
+//! is invalid but its header sector still passes the header checks, that header is
+//! first overwritten with zeros and flushed. Then the payload sectors are written (the
+//! last one zero-padded) and flushed, and the header sector is written and flushed.
+//! `Ok(())` is the acknowledgement: the target holds `next` durably. Whatever it
+//! returns and wherever a crash stops it, the other slot is never written, and the
+//! next `recover_exec` returns the pre-commit result or exactly `next`. After
 //! `Err(SlotError::Device(_))` the device must be treated as crashed: reboot and
-//! recover before committing again.
+//! recover before committing again. [`commit_traced`] is the same function returning
+//! the ghost trace of device states its proof talks about.
 //!
 //! A slot occupies `Geometry::slot_sectors` sectors: slot A starts at LBA 0 and slot B
 //! at LBA `slot_sectors`. In a slot, the header is the first sector and the payload
@@ -93,11 +95,16 @@ pub mod axioms;
 pub mod codec;
 pub mod device;
 pub mod error;
+pub mod image;
 pub mod model;
 pub mod proofs;
+pub mod refine;
+pub mod slot;
 pub mod types;
 pub mod witness;
 
 pub use device::BlockDevice;
 pub use error::{DecodeError, DevError, SlotError};
+pub use image::{decode_slot, encode_checkpoint};
+pub use slot::{commit_exec, commit_traced, recover_exec};
 pub use types::{CellId, CheckpointImage, Epoch, Geometry, Lba, SlotId};

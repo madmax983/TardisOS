@@ -23,16 +23,19 @@ cargo build -p tardis-slot                                # host
 cargo build -p tardis-slot --target x86_64-unknown-none   # kernel, no_std + alloc
 cargo test -p tardis-slot
 cargo clippy --all-targets -- -D warnings
-cargo fmt --all --check && cargo verus fmt --check
+cargo fmt --all --check && verusfmt --check crates/tardis-slot/src/*.rs
 ```
 
 An ordinary build erases all ghost code. Verus is not needed to build or test.
 
+Format `src/` with `verusfmt crates/tardis-slot/src/*.rs`, then `cargo fmt --all`. Do not
+run `cargo verus fmt` without paths: it also rewrites `tests/`, `benches/` and `fuzz/`,
+which `cargo fmt` owns.
+
 ## Tests, fuzzing and benchmark
 
 The host tests were written before the executable code (build-order step 2 of the
-design). Until `encode_checkpoint`, `decode_slot`, `recover_exec` and `commit_exec`
-exist, `tests/`, `benches/` and `fuzz/` do not compile; that is the expected RED state.
+design) and are unchanged since.
 
 ```sh
 cargo test -p tardis-slot                              # all host tests
@@ -60,6 +63,15 @@ cd crates/tardis-slot && cargo +nightly fuzz run decode_slot_rehashed  # hashes 
 The fuzz crate in `fuzz/` is outside the workspace and needs a nightly toolchain. The
 benchmark needs `iai-callgrind-runner` at the version of the `iai-callgrind` dependency.
 
+### Benchmark baseline
+
+`benches/encode.baseline.txt` is the committed baseline: the output of one run of
+`cargo bench -p tardis-slot --bench encode`, with the toolchain it was measured on.
+The instruction counts (`Ir`) are deterministic for a given compiler and dependency
+set, because the BLAKE3 build is the portable one with CPU dispatch switched off.
+iai-callgrind keeps its own comparison data under `$CARGO_TARGET_DIR/iai`, which is
+not committed; after an intended change, replace the baseline file with the new output.
+
 ## What is proved
 
 | Invariant | Lemma | Where |
@@ -70,18 +82,37 @@ benchmark needs `iai-callgrind-runner` at the version of the `iai-callgrind` dep
 | I4 Bounded loss | `epochs_monotone`, `ack_implies_durable` | `src/proofs.rs` |
 | I5 Determinism (storage layer) | `encode_canonical` | `src/codec.rs` |
 
-Lemma 7 (`bytes_refine_slots`), which connects the device contract to the abstract
-model, comes with the executable code.
+The executable code is tied to those lemmas as follows.
+
+| Statement | Where |
+|---|---|
+| `encode_checkpoint` returns `codec::encode` of the image | `src/image.rs` |
+| `decode_slot` returns `Ok` exactly when `codec::decode_checkpoint` accepts, with that checkpoint | `src/image.rs` |
+| `recover_exec` returns `recover(decode(current contents))` and the slot `latest` chooses | `src/slot.rs` |
+| Lemma 7, `bytes_refine_slots`: in every device state of a commit, the bytes any crash leaves behind decode to a disk one `commit_step` from the disk before the commit | `src/refine.rs` |
+| `commit_exec` (`commit_traced`): every device state it goes through is such a state, and `Ok` means nothing is pending and recovery returns `next` | `src/slot.rs` |
+| `acknowledged_commits_stay_durable`: over any sequence of commits with crashes anywhere, an acknowledged epoch is never lost. This is lemma 5 applied to the contract of `commit_exec` | `src/refine.rs` |
+
+The protocol has one step the design document does not list. If the target slot is
+invalid but its header sector still passes the header checks, the header is overwritten
+with zeros and flushed before the payload is written. Without it, a leftover header of
+any epoch could validate against a payload that a crash leaves behind. The module
+documentation of `src/refine.rs` has the details.
 
 ## What is trusted
 
-Everything trusted is in `src/axioms.rs`:
+Everything trusted is in `src/axioms.rs`, whose module documentation is the complete
+list:
 
 1. A crash only damages sectors that were being written (`axiom fn`).
 2. A write is durable once a flush after it returns (the `flush` postcondition).
 3. The checksum never accepts damaged bytes, stated for header sectors after a crash
    (`axiom fn`). The hash is never assumed injective.
-4. The `blake3` crate computes a function of its input (`external_body` wrapper).
+4. The `blake3` crate computes a function of its input (`hash_exec`, the only
+   `external_body`).
+5. Implementations of `BlockDevice` meet the trait's contract, and `commit_exec` is
+   called on a device with no unflushed writes.
+6. `vstd`, Verus, Z3 and the Rust compiler.
 
 `src/witness.rs` proves that the lemmas have satisfiable preconditions and that the two
 `axiom fn`s have a non-empty model.

@@ -11,7 +11,8 @@ use vstd::prelude::*;
 use crate::algebra::Store;
 #[cfg(verus_only)]
 use crate::axioms::{
-    after_write, lemma_after_write_wf, lemma_with_sector, sector, with_sector, DevState,
+    after_write, crash_model, lemma_after_write_wf, lemma_with_sector, sector, with_sector,
+    DevState,
 };
 #[cfg(verus_only)]
 use crate::codec::{
@@ -168,20 +169,6 @@ pub proof fn witness_encode_canonical()
     assert(encode_cells(l.skip(1)) =~= Seq::empty());
     assert(encode_cells(l).len() == 19);
     encode_canonical(c, c, Seq::empty());
-}
-
-/// A candidate meaning for the uninterpreted crash relation: exactly the two trusted
-/// crash assumptions and nothing more.
-pub open spec fn crash_model(s: DevState, c: Seq<u8>) -> bool {
-    &&& c.len() == s.persisted.len()
-    &&& forall|lba: nat|
-        lba < s.sectors() && !s.in_flight(lba) ==> #[trigger] sector(c, lba) == sector(
-            s.persisted,
-            lba,
-        )
-    &&& forall|lba: nat|
-        (lba == 0 || lba == s.slot_sectors) && decode_header(#[trigger] sector(c, lba)) is Some
-            ==> sector(c, lba) == sector(s.persisted, lba) || s.written(lba, sector(c, lba))
 }
 
 /// The crash axioms are consistent: reading the crash relation as `crash_model`

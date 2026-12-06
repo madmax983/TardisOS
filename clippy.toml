@@ -1,0 +1,6 @@
+# `unwrap()` and `expect()` are banned in library and binary code but allowed in tests.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+# Project names that are not code and need no backticks in doc comments.
+doc-valid-idents = ["TardisOS", "HolyRust", ".."]

@@ -1,0 +1,12 @@
+[package]
+name = "tardis-harness"
+description = "Host-side test harness for TardisOS: QEMU launcher, kill scheduler, serial parser and image corrupter."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

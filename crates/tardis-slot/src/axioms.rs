@@ -1,0 +1,392 @@
+//! Everything this crate trusts and does not prove. Nothing outside this file is
+//! assumed: there is no `assume`, no `admit`, and no other `axiom` or `external_body`
+//! anywhere else in the crate.
+//!
+//! The design document lists three trusted assumptions about the device:
+//!
+//! 1. A crash only damages sectors that were being written. Other sectors keep their
+//!    contents. Stated as `axiom_crash_spares_unwritten_sectors`.
+//! 2. A write is durable once a flush after it returns. Stated as `after_flush`, the
+//!    trusted postcondition of `BlockDevice::flush`, with its consequence for crashes
+//!    proved in `lemma_flush_is_durable`.
+//! 3. The checksum never accepts damaged bytes. Stated as
+//!    `axiom_checksum_rejects_damaged_header`.
+//!
+//! A fourth trusted item is the binding of the executable hash to its specification,
+//! [`hash_exec`].
+//!
+//! # Why the hash is not assumed injective
+//!
+//! A 256-bit hash maps infinitely many byte strings to finitely many values, so "equal
+//! hashes imply equal inputs" is false, and as an axiom it would let Verus prove
+//! anything. The hash is therefore an uninterpreted function with no axioms at all.
+//! The idealisation "the checksum never accepts damaged bytes" is made about the
+//! *device* instead: it restricts which byte states a crash can leave behind
+//! (assumption 3). That statement is a claim about what torn writes look like, it is
+//! what collision resistance buys in practice, and it cannot make the logic
+//! inconsistent: the three assumptions only ever exclude crash outcomes, so the empty
+//! crash relation satisfies them, and so does the intended one
+//! (`crate::witness::lemma_crash_axioms_have_a_model`).
+//!
+//! # What "being written" means
+//!
+//! The ghost state of a device, `DevState`, records the contents as of the last
+//! completed flush (`persisted`), the contents reads return (`current`), and every
+//! write issued since that flush (`pending`). A sector is being written, or *in
+//! flight*, while a write to it is pending. A crash may happen at any moment; the
+//! bytes found afterwards are any `c` for which `crash_possible(state, c)` holds.
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+use crate::codec::{decode_header, SECTOR_SIZE};
+
+verus! {
+
+// ---------------------------------------------------------------------------------------
+// The hash
+// ---------------------------------------------------------------------------------------
+/// BLAKE3 as a mathematical function. Uninterpreted: the proofs use only that it is a
+/// function, never that it is injective.
+pub uninterp spec fn spec_blake3(data: Seq<u8>) -> [u8; 32];
+
+/// The 32-byte hash of `data` as a byte sequence.
+pub open spec fn hash(data: Seq<u8>) -> Seq<u8> {
+    spec_blake3(data)@
+}
+
+/// A hash is 32 bytes long.
+pub broadcast proof fn lemma_hash_len(data: Seq<u8>)
+    ensures
+        (#[trigger] hash(data)).len() == 32,
+{
+    broadcast use vstd::array::array_len_matches_n;
+
+}
+
+/// Computes the BLAKE3 hash of `data`.
+///
+/// **Trusted:** the body is the `blake3` crate, which Verus does not look into. The
+/// assumption is that `blake3::hash` is a deterministic function of its input bytes,
+/// which is what lets it be named by the specification function `hash`.
+#[verifier::external_body]
+#[must_use]
+pub fn hash_exec(data: &[u8]) -> (out: [u8; 32])
+    ensures
+        out@ == hash(data@),
+{
+    *blake3::hash(data).as_bytes()
+}
+
+// ---------------------------------------------------------------------------------------
+// The device state
+// ---------------------------------------------------------------------------------------
+/// Sector `lba` of a device image.
+pub open spec fn sector(bytes: Seq<u8>, lba: nat) -> Seq<u8> {
+    bytes.subrange(lba * SECTOR_SIZE, lba * SECTOR_SIZE + SECTOR_SIZE)
+}
+
+/// A device image with sector `lba` replaced by `data`.
+pub open spec fn with_sector(bytes: Seq<u8>, lba: nat, data: Seq<u8>) -> Seq<u8> {
+    bytes.subrange(0, lba * SECTOR_SIZE as int) + data + bytes.subrange(
+        lba * SECTOR_SIZE + SECTOR_SIZE,
+        bytes.len() as int,
+    )
+}
+
+/// Ghost state of a block device.
+pub struct DevState {
+    /// Sectors in one slot. The device holds two slots: A at LBA 0, B right after.
+    pub slot_sectors: nat,
+    /// Contents as of the last flush that returned successfully.
+    pub persisted: Seq<u8>,
+    /// Contents that reads return now.
+    pub current: Seq<u8>,
+    /// Writes issued since the last successful flush, oldest first, as (LBA, data).
+    pub pending: Seq<(nat, Seq<u8>)>,
+}
+
+impl DevState {
+    /// Number of sectors on the device.
+    pub open spec fn sectors(self) -> nat {
+        2 * self.slot_sectors
+    }
+
+    /// Whether sector `lba` is being written: a write to it is pending.
+    pub open spec fn in_flight(self, lba: nat) -> bool {
+        exists|k: int| 0 <= k < self.pending.len() && (#[trigger] self.pending[k]).0 == lba
+    }
+
+    /// Whether a write of exactly `data` to sector `lba` is pending.
+    pub open spec fn written(self, lba: nat, data: Seq<u8>) -> bool {
+        exists|k: int| 0 <= k < self.pending.len() && #[trigger] self.pending[k] == (lba, data)
+    }
+
+    /// Well-formedness: the geometry is sane and fits a `u64` byte offset, both images
+    /// have the device's size, pending writes are whole sectors inside the device, and
+    /// sectors that are not in flight read as persisted.
+    pub open spec fn wf(self) -> bool {
+        &&& self.slot_sectors >= 1
+        &&& self.sectors() * SECTOR_SIZE <= u64::MAX
+        &&& self.persisted.len() == self.sectors() * SECTOR_SIZE
+        &&& self.current.len() == self.sectors() * SECTOR_SIZE
+        &&& forall|k: int|
+            0 <= k < self.pending.len() ==> (#[trigger] self.pending[k]).0 < self.sectors()
+                && self.pending[k].1.len() == SECTOR_SIZE
+        &&& forall|lba: nat|
+            lba < self.sectors() && !self.in_flight(lba) ==> #[trigger] sector(self.current, lba)
+                == sector(self.persisted, lba)
+    }
+}
+
+/// The state after a write of `data` to sector `lba` returned successfully: reads see
+/// the new data and the write is pending until the next flush.
+pub open spec fn after_write(s: DevState, lba: nat, data: Seq<u8>) -> DevState {
+    DevState {
+        current: with_sector(s.current, lba, data),
+        pending: s.pending.push((lba, data)),
+        ..s
+    }
+}
+
+/// The states possible after a write of `data` to sector `lba` returned an error: the
+/// write may or may not have landed, in whole or in part, so the sector is in flight
+/// and its current contents are unknown. Nothing else changed.
+pub open spec fn after_failed_write(s: DevState, t: DevState, lba: nat, data: Seq<u8>) -> bool {
+    &&& t.slot_sectors == s.slot_sectors
+    &&& t.persisted == s.persisted
+    &&& t.pending == s.pending.push((lba, data))
+    &&& t.current.len() == s.current.len()
+    &&& forall|other: nat|
+        other < s.sectors() && other != lba ==> #[trigger] sector(t.current, other) == sector(
+            s.current,
+            other,
+        )
+}
+
+/// **Trusted assumption 2: a write is durable once a flush after it returns.**
+///
+/// The state after a flush returned successfully: everything reads return is persisted
+/// and no write is pending. `BlockDevice::flush` promises exactly this state, so an
+/// implementation of the trait (the virtio-blk driver, the simulated device in the
+/// tests) is trusted to return `Ok` from `flush` only when it is true. Under QEMU this
+/// is `VIRTIO_BLK_T_FLUSH` reaching `fdatasync` on the image file.
+pub open spec fn after_flush(s: DevState) -> DevState {
+    DevState { persisted: s.current, pending: Seq::empty(), ..s }
+}
+
+// ---------------------------------------------------------------------------------------
+// The crash model
+// ---------------------------------------------------------------------------------------
+/// Whether a crash in state `s` can leave the device holding the bytes `c`.
+/// Uninterpreted: all that is known about it is what the axioms below say.
+pub uninterp spec fn crash_outcome(s: DevState, c: Seq<u8>) -> bool;
+
+/// Whether a crash in state `s` can leave the device holding the bytes `c`. A crash
+/// never changes the size of the device.
+pub open spec fn crash_possible(s: DevState, c: Seq<u8>) -> bool {
+    c.len() == s.persisted.len() && crash_outcome(s, c)
+}
+
+/// **Trusted assumption 1: a crash only damages sectors that were being written.**
+///
+/// A sector with no pending write holds after the crash what it held at the last
+/// flush. Sectors that are in flight are not constrained here: each may hold its old
+/// contents, any of the data written to it, or an arbitrary mixture.
+///
+/// This is the standard sector-atomicity-free disk model. It excludes misdirected
+/// writes and media decay, which no two-slot scheme survives without redundancy the
+/// milestone does not have.
+pub axiom fn axiom_crash_spares_unwritten_sectors(s: DevState, c: Seq<u8>, lba: nat)
+    requires
+        s.wf(),
+        crash_possible(s, c),
+        lba < s.sectors(),
+        !s.in_flight(lba),
+    ensures
+        sector(c, lba) == sector(s.persisted, lba),
+;
+
+/// **Trusted assumption 3: the checksum never accepts damaged bytes.**
+///
+/// If, after a crash, the header sector of a slot (LBA 0 or LBA `slot_sectors`) passes
+/// every header check, then it is not a damaged sector: it holds exactly its contents
+/// as of the last flush, or exactly the data of one of the writes pending to it.
+///
+/// This is an idealisation. A torn header write mixes bytes of the old and the new
+/// header, and the mixture passes the checks only if its 32-byte hash field happens to
+/// be the BLAKE3 hash of its 56 field bytes. For that to happen by accident has
+/// probability about 2^-256, which is why the design uses a 256-bit hash and not a
+/// CRC. The assumption is deliberately limited to header sectors, which only this
+/// crate writes and only with headers it built: payload sectors hold task data, which
+/// could be chosen to look like a header, and nothing is assumed about them. In
+/// particular nothing here says a payload hash identifies its payload. The proofs do
+/// not need that: a new payload is flushed before its header is written, and a stale
+/// header can only yield a checkpoint recovery does not choose.
+pub axiom fn axiom_checksum_rejects_damaged_header(s: DevState, c: Seq<u8>, lba: nat)
+    requires
+        s.wf(),
+        crash_possible(s, c),
+        lba == 0 || lba == s.slot_sectors,
+        decode_header(sector(c, lba)) is Some,
+    ensures
+        sector(c, lba) == sector(s.persisted, lba) || s.written(lba, sector(c, lba)),
+;
+
+// ---------------------------------------------------------------------------------------
+// Proved consequences
+// ---------------------------------------------------------------------------------------
+/// Two device images of the same size that agree on every sector are equal.
+pub proof fn lemma_images_equal_by_sector(a: Seq<u8>, b: Seq<u8>, sectors: nat)
+    requires
+        a.len() == sectors * SECTOR_SIZE,
+        b.len() == sectors * SECTOR_SIZE,
+        forall|lba: nat| lba < sectors ==> #[trigger] sector(a, lba) == sector(b, lba),
+    ensures
+        a == b,
+{
+    assert forall|i: int| 0 <= i < a.len() implies a[i] == b[i] by {
+        let lba = (i / SECTOR_SIZE as int) as nat;
+        let off = i % SECTOR_SIZE as int;
+        assert(lba < sectors);
+        assert(sector(a, lba) == sector(b, lba));
+        assert(sector(a, lba)[off] == a[i]);
+        assert(sector(b, lba)[off] == b[i]);
+    }
+    assert(a =~= b);
+}
+
+/// Writing a sector changes that sector and no other.
+pub proof fn lemma_with_sector(bytes: Seq<u8>, sectors: nat, lba: nat, data: Seq<u8>)
+    requires
+        bytes.len() == sectors * SECTOR_SIZE,
+        lba < sectors,
+        data.len() == SECTOR_SIZE,
+    ensures
+        with_sector(bytes, lba, data).len() == bytes.len(),
+        sector(with_sector(bytes, lba, data), lba) == data,
+        forall|other: nat|
+            other < sectors && other != lba ==> #[trigger] sector(
+                with_sector(bytes, lba, data),
+                other,
+            ) == sector(bytes, other),
+{
+    let w = with_sector(bytes, lba, data);
+    assert(sector(w, lba) =~= data);
+    assert forall|other: nat| other < sectors && other != lba implies #[trigger] sector(w, other)
+        == sector(bytes, other) by {
+        assert(sector(w, other) =~= sector(bytes, other));
+    }
+}
+
+/// A successful write keeps the device state well formed.
+pub proof fn lemma_after_write_wf(s: DevState, lba: nat, data: Seq<u8>)
+    requires
+        s.wf(),
+        lba < s.sectors(),
+        data.len() == SECTOR_SIZE,
+    ensures
+        after_write(s, lba, data).wf(),
+        after_write(s, lba, data).in_flight(lba),
+        after_write(s, lba, data).written(lba, data),
+        forall|other: nat|
+            #![trigger s.in_flight(other)]
+            after_write(s, lba, data).in_flight(other) <==> (other == lba || s.in_flight(other)),
+{
+    let t = after_write(s, lba, data);
+    lemma_with_sector(s.current, s.sectors(), lba, data);
+    let last = s.pending.len() as int;
+    assert(t.pending[last] == (lba, data));
+    assert forall|other: nat|
+        #![trigger s.in_flight(other)]
+        t.in_flight(other) <==> (other == lba || s.in_flight(other)) by {
+        if t.in_flight(other) {
+            let k = choose|k: int| 0 <= k < t.pending.len() && (#[trigger] t.pending[k]).0 == other;
+            if k < last {
+                assert(s.pending[k].0 == other);
+            }
+        }
+        if s.in_flight(other) {
+            let k = choose|k: int| 0 <= k < s.pending.len() && (#[trigger] s.pending[k]).0 == other;
+            assert(t.pending[k].0 == other);
+        }
+    }
+    assert forall|k: int| 0 <= k < t.pending.len() implies (#[trigger] t.pending[k]).0 < t.sectors()
+        && t.pending[k].1.len() == SECTOR_SIZE by {
+        if k < last {
+            assert(t.pending[k] == s.pending[k]);
+        }
+    }
+}
+
+/// A failed write keeps the device state well formed.
+pub proof fn lemma_after_failed_write_wf(s: DevState, t: DevState, lba: nat, data: Seq<u8>)
+    requires
+        s.wf(),
+        lba < s.sectors(),
+        data.len() == SECTOR_SIZE,
+        after_failed_write(s, t, lba, data),
+    ensures
+        t.wf(),
+        forall|other: nat|
+            #![trigger s.in_flight(other)]
+            t.in_flight(other) <==> (other == lba || s.in_flight(other)),
+{
+    let last = s.pending.len() as int;
+    assert(t.pending[last] == (lba, data));
+    assert forall|other: nat|
+        #![trigger s.in_flight(other)]
+        t.in_flight(other) <==> (other == lba || s.in_flight(other)) by {
+        if t.in_flight(other) {
+            let k = choose|k: int| 0 <= k < t.pending.len() && (#[trigger] t.pending[k]).0 == other;
+            if k < last {
+                assert(s.pending[k].0 == other);
+            }
+        }
+        if s.in_flight(other) {
+            let k = choose|k: int| 0 <= k < s.pending.len() && (#[trigger] s.pending[k]).0 == other;
+            assert(t.pending[k].0 == other);
+        }
+    }
+    assert forall|k: int| 0 <= k < t.pending.len() implies (#[trigger] t.pending[k]).0 < t.sectors()
+        && t.pending[k].1.len() == SECTOR_SIZE by {
+        if k < last {
+            assert(t.pending[k] == s.pending[k]);
+        }
+    }
+}
+
+/// With no write pending, a crash leaves the device exactly as persisted.
+pub proof fn lemma_quiescent_crash_is_identity(s: DevState, c: Seq<u8>)
+    requires
+        s.wf(),
+        s.pending.len() == 0,
+        crash_possible(s, c),
+    ensures
+        c == s.persisted,
+        c == s.current,
+{
+    assert forall|lba: nat| lba < s.sectors() implies #[trigger] sector(c, lba) == sector(
+        s.persisted,
+        lba,
+    ) by {
+        axiom_crash_spares_unwritten_sectors(s, c, lba);
+    }
+    lemma_images_equal_by_sector(c, s.persisted, s.sectors());
+    lemma_images_equal_by_sector(s.current, s.persisted, s.sectors());
+}
+
+/// Consequence of assumptions 1 and 2: once a flush has returned, every crash finds
+/// exactly the contents the device had when the flush returned, so every write before
+/// the flush is durable.
+pub proof fn lemma_flush_is_durable(s: DevState, c: Seq<u8>)
+    requires
+        s.wf(),
+        crash_possible(after_flush(s), c),
+    ensures
+        after_flush(s).wf(),
+        c == s.current,
+{
+    lemma_quiescent_crash_is_identity(after_flush(s), c);
+}
+
+} // verus!

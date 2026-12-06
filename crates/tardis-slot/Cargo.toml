@@ -1,0 +1,21 @@
+[package]
+name = "tardis-slot"
+description = "Verified two-slot checkpoint codec for TardisOS: commit, recovery and the block device contract."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+vstd = { workspace = true, features = ["alloc"] }
+blake3 = { workspace = true }
+thiserror = { workspace = true }
+
+# Opts the crate into `cargo verus verify` / `cargo verus focus`.
+[package.metadata.verus]
+verify = true
+
+[lints]
+workspace = true

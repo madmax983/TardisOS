@@ -1,0 +1,362 @@
+# ADR 0001: Milestone 0 decisions
+
+- **Status:** Accepted
+- **Date:** 2026-12-06
+- **Scope:** Milestone 0, "The Counter That Survives the Plug" ([design doc](../milestone-0.md))
+
+## Context
+
+The design doc left seven choices open, each with a recommendation, and noted that its
+statements about tool behaviour were written from memory. This ADR records the chosen
+option for each, and the tool facts that were checked before any code was written.
+
+Every fact below marked **measured** was observed on the development machine with
+QEMU 8.2.2, Verus 0.2026.12.06 and Rust 1.97.0. Facts marked **source** were read from
+the QEMU v8.2.2 source tree and not exercised. Anything not checked is listed under
+[Not verified](#not-verified).
+
+The commandments in the design doc are not reopened here.
+
+## Decisions at a glance
+
+| # | Decision | Chosen |
+|---|---|---|
+| 1 | Architecture | x86_64 |
+| 2 | Bootloader | Limine |
+| 3 | Block device | virtio-blk |
+| 4 | Instruction-count source | Abstract "N machine steps"; QEMU `-icount` with a one-shot timer under QEMU |
+| 5 | What a checkpoint captures | The task's pages plus its saved register context |
+| 6 | Full image or delta | Full image per commit |
+| 7 | Hash | 256-bit, BLAKE3 |
+
+## The commit protocol
+
+One commit, as the device sees it. The slot that recovery would choose (`good`) is never
+written; only the other slot (`target`) is.
+
+```mermaid
+sequenceDiagram
+    participant T as Task
+    participant K as Kernel
+    participant D as Block device
+    Note over T,K: N machine steps have elapsed
+    K->>T: stop, save register context
+    K->>K: target = the slot recovery would not choose
+    K->>D: write payload sectors of target
+    Note right of D: crash here, target invalid, recovery returns good
+    K->>D: flush
+    D-->>K: done
+    K->>D: write header sector of target (commit point)
+    Note right of D: crash here, target is torn or complete,<br/>recovery returns good or next, never a blend
+    K->>D: flush
+    D-->>K: done
+    K->>K: acknowledge, print COMMIT epoch counter
+    K->>T: re-arm the trigger, resume
+```
+
+Across commits the two slots swap roles. Each state names what recovery returns.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Blank
+    Blank: A invalid, B invalid<br/>recover = none (epoch 0)
+    A1: A = epoch 1, B invalid<br/>recover = A
+    A1B2: A = epoch 1, B = epoch 2<br/>recover = B
+    A3B2: A = epoch 3, B = epoch 2<br/>recover = A
+    A3B4: A = epoch 3, B = epoch 4<br/>recover = B
+    Blank --> A1: commit 1 into A
+    A1 --> A1B2: commit 2 into B
+    A1B2 --> A3B2: commit 3 into A
+    A3B2 --> A3B4: commit 4 into B
+    A3B4 --> A3B4: commit 2k+1 into A, commit 2k+2 into B
+    note right of A1B2
+        During every commit the target slot is
+        invalid or complete. The other slot is
+        untouched, so a crash recovers the
+        previous epoch or the new one.
+    end note
+```
+
+## 1. Architecture: x86_64
+
+**Chosen:** x86_64. **Rejected:** riscv64.
+
+**Rationale.** Any spare PC can later become a test machine, the bootloader supplies a
+framebuffer, and the architecture suits a later Cranelift JIT.
+
+**Consequences.**
+
+- The kernel targets `x86_64-unknown-none`, a target with prebuilt `core` on stable Rust.
+  No `build-std` and no nightly are needed for the kernel.
+- That target is soft-float. SSE and AVX are off in kernel code, which constrains the hash
+  crate (decision 7).
+- PC legacy (PIC, PIT, legacy virtio I/O ports) is available, and a small kernel may use it.
+
+**Confirmed.** `rustup target add x86_64-unknown-none` is satisfied for Rust 1.97.0, and a
+`no_std` library depending on `vstd` and `blake3` builds for it with stable cargo
+(**measured**).
+
+## 2. Bootloader: Limine
+
+**Chosen:** Limine. **Rejected:** the `bootloader` crate, hand-rolled UEFI.
+
+**Rationale.** Limine hands over a framebuffer and a memory map and then stays out of the
+way. The kernel has no boot-time code of its own to prove or test beyond its entry point.
+
+**Consequences.**
+
+- The boot image is built with `xorriso` and the `limine` host tool, both of which are
+  installed. The harness boots that image and attaches the checkpoint disk as a separate
+  virtio-blk device, so the checkpoint device holds two slots and nothing else.
+- The instructions Limine executes before the kernel starts are outside the determinism
+  argument. The trigger design in decision 4 does not depend on how long boot takes.
+
+**Confirmed.** `limine --version` reports 8.7.0. The BIOS and UEFI binaries are in
+`/home/user/limine-bootloader/limine` on the development machine. Booting a kernel
+through Limine was not exercised in this stage.
+
+## 3. Block device: virtio-blk
+
+**Chosen:** virtio-blk. **Rejected:** NVMe, AHCI.
+
+**Rationale.** It is the smallest driver of the three, and it has an explicit flush request.
+
+**Confirmed facts.**
+
+- `virtio-blk-pci` on both the `pc` and `q35` machines appears as the transitional device
+  `1af4:1001` with a legacy I/O BAR (**measured**).
+- Its legacy host feature word is `0x79006e54` for every `cache=` mode. Bit 9
+  (`VIRTIO_BLK_F_FLUSH`) and bit 11 (`VIRTIO_BLK_F_CONFIG_WCE`) are set (**measured**).
+  The device offers flush whatever the cache mode.
+- A `VIRTIO_BLK_T_FLUSH` request on a raw image becomes `fdatasync()` on the host file
+  (**source**: `block/file-posix.c`, `handle_aiocb_flush`). `cache=unsafe` is the one mode
+  that turns flushes into no-ops.
+- If the driver negotiates `VIRTIO_BLK_F_FLUSH` and not `VIRTIO_BLK_F_CONFIG_WCE`, QEMU
+  turns the device's write cache on, even when the drive was given `cache=writethrough`
+  (**source**: `hw/block/virtio-blk.c`, `virtio_blk_set_status`). Writes are then synced
+  to the host disk only by the driver's own flush requests. That is the behaviour the
+  commit protocol assumes, so the driver negotiates `VIRTIO_BLK_F_FLUSH` and sends a
+  flush at steps 3 and 5.
+
+**Disk flags for the harness.**
+
+```
+-drive file=<image>,format=raw,if=none,id=disk0,cache=writethrough
+-device virtio-blk-pci,drive=disk0
+```
+
+- `format=raw` is required. A raw image has no QEMU-side metadata cache, so a completed
+  guest write is a completed `pwrite()` on the host file. It also lets the harness corrupt
+  and compare slots by byte offset.
+- `cache=writethrough` is chosen over `cache=directsync`. Both sync on flush.
+  `directsync` adds `O_DIRECT`, which some file systems used for scratch space refuse, and
+  it buys nothing here.
+
+**What a QEMU kill does and does not test (measured).** A guest wrote one sector, saw the
+write complete, and QEMU was then killed with `SIGKILL`. The sector was on the host image
+afterwards under `writethrough`, `directsync`, `writeback`, `none` and even `unsafe`. The
+reason is that the host page cache outlives the QEMU process. So:
+
+- The requirement "a completed guest flush is on the host image when QEMU is killed" holds.
+- A `SIGKILL` cannot lose a write that completed without a flush. The QEMU tests therefore
+  cannot detect a missing flush, and they rarely produce a torn sector. Those faults are
+  covered by the simulated tearing device in the `tardis-slot` host tests and by the
+  proofs, not by the kill tests.
+
+## 4. Instruction-count source: abstract N, QEMU `-icount` underneath
+
+**Chosen:** The trigger is specified as "N machine steps of the task". Under QEMU it is
+implemented with QEMU's instruction counter and a one-shot timer. Real hardware is
+deferred. **Rejected for now:** performance-counter interrupts, counted safe points.
+
+**Flags.**
+
+```
+-accel tcg -smp 1 -cpu qemu64
+-icount shift=0,sleep=off,align=off
+-rtc base=2026-01-01T00:00:00,clock=vm
+-nodefaults -display none -no-reboot
+```
+
+| Flag | Why |
+|---|---|
+| `shift=0` | One instruction advances the virtual clock by 2^0 = 1 ns. Guest timers count instructions directly. |
+| `sleep=off` | When the CPU idles, virtual time jumps to the next timer deadline instead of waiting in host time. |
+| `align=off` | No attempt to keep virtual time near host time. `align=on` is rejected together with `sleep=off`. |
+| `-accel tcg -smp 1` | `-icount` needs single-threaded TCG. `thread=multi` fails with "No MTTCG when icount is enabled". KVM has no instruction counter. |
+| `-cpu qemu64` | A fixed CPU model, so CPUID does not vary by host or QEMU build. |
+| `-rtc ...,clock=vm` | The RTC otherwise reads the host wall clock. |
+| `-nodefaults` | Removes the default network card and other devices that bring outside events. |
+
+**Confirmed facts.**
+
+- The option text in QEMU 8.2 is misleading about `sleep`. The code is authoritative:
+  `sleep` defaults to `on`, and `sleep=off` is the mode that warps virtual time to the next
+  deadline (**source**: `accel/tcg/icount-common.c`, `icount_start_warp_timer`).
+- The PIT, the local APIC timer and the HPET all run on `QEMU_CLOCK_VIRTUAL`, which under
+  `-icount` is `instructions << shift` plus the idle warps (**source**). `RDTSC` returns the
+  same clock.
+- A timer deadline ends the current translation block at the exact instruction, so a timer
+  interrupt arrives after a fixed number of instructions (**source**: `docs/devel/tcg-icount.rst`).
+- **Measured:** a boot-sector guest counted loop iterations between PIT interrupts and
+  printed `RDTSC` at each. Across repeated runs with the flags above, every count and every
+  `RDTSC` value was identical, from firmware start up to the guest's first disk write.
+  Without `-icount`, and with the default `sleep=on`, the values differed from run to run.
+- **Measured:** the `RDTSC` value read immediately after a virtio-blk write returned
+  differed between otherwise identical runs. Host I/O completes in host time, so the number
+  of instructions a guest spends waiting for a block request is **not deterministic**.
+  QEMU makes it reproducible only in record/replay mode, which replays a log and is not a
+  property two fresh runs share.
+- The local APIC one-shot timer with divide-by-1 (divide configuration `0b1011`) fires
+  `initial_count + 1` virtual nanoseconds after the count is written (**source**:
+  `hw/intc/apic_common.c`, `apic_next_timer`). At `shift=0` that is `initial_count + 1`
+  instructions. The kernel must write the divide configuration itself and not rely on its
+  reset value. The PIT also works but has a
+  resolution of about 838 ns and a maximum one-shot period of about 54.9 ms.
+
+**Consequences for the kernel.** These follow from the non-deterministic I/O time and are
+requirements on the trigger, not suggestions.
+
+- The trigger is a **one-shot** timer, armed when the task is resumed and expired when the
+  task is stopped. A free-running periodic timer would keep counting through the commit,
+  and the commit takes a varying number of instructions.
+- The instructions between arming the timer and the first task instruction must be a fixed
+  number on every path that resumes the task: first start, resume after a commit, and
+  resume after recovery.
+- Nothing derived from the virtual clock may enter a checkpoint: no `RDTSC` value, no timer
+  count, no tick counter. Kernel and driver state is not captured (decision 5), which keeps
+  virtio ring state out as well.
+- With those rules the checkpoint bytes at epoch k depend only on the initial state and N.
+  They do not depend on firmware, on Limine, or on host speed.
+
+## 5. What a checkpoint captures: task pages plus saved register context
+
+**Chosen:** The task's pages and its saved register context. **Rejected:** the counter
+cell alone.
+
+**Rationale.** Capturing only the counter would make the demo re-initialise a task with a
+remembered number. Capturing pages and context makes the second boot resume the same task.
+
+**Consequences.**
+
+- The store's cells are the task's pages plus one cell for the register context. Cell ids
+  and their order are fixed at build time, so the encoding is canonical.
+- The task's pages must sit at fixed virtual addresses so a restored context is valid.
+- The saved context holds general-purpose registers, `RIP`, `RSP` and `RFLAGS`. The task
+  uses no floating point or SIMD state, so none is saved.
+- Kernel memory is never captured. The kernel is rebuilt from scratch at every boot.
+
+## 6. Full image per commit
+
+**Chosen:** Every commit writes the whole store. **Rejected:** writing only changed cells.
+
+**Rationale.** The store is a few pages. A full image is the delta applied to the empty
+store, so the algebra in the design doc is still exercised. Incremental deltas arrive with
+epoch retention in Milestone 1.
+
+**Consequences.**
+
+- A slot's payload length is the same at every epoch. Slot size is fixed at image build time.
+- Recovery reads one slot and needs nothing from the other.
+- Commit cost is proportional to the store size, not to the amount changed. The
+  iai-callgrind baseline on checkpoint encoding measures that cost.
+
+## 7. Hash: BLAKE3, 256-bit
+
+**Chosen:** BLAKE3 with its 32-byte output. **Rejected:** CRC32C.
+
+**Rationale.** The proofs assume that damaged bytes never validate. With a 32-bit checksum
+a random tear passes about once in four billion tries; with 256 bits the assumption is
+honest for any practical purpose.
+
+**Confirmed facts (measured, `blake3` 1.8.9).**
+
+- `default-features = false` removes `std`. The crate then builds for
+  `x86_64-unknown-none` on stable Rust 1.97.0.
+- In that configuration the build script still assembles the SSE2, SSE4.1, AVX2 and
+  AVX-512 back ends with the host C compiler, and the crate picks one at run time through
+  CPUID. A kernel that has not enabled SSE state would fault on the first hash.
+- The `pure` feature removes the assembly and the C compiler from the build. The
+  Rust-intrinsics SIMD back ends are still compiled and still chosen at run time.
+- The `no_sse2`, `no_sse41`, `no_avx2` and `no_avx512` features make each run-time check
+  return false, leaving the portable implementation.
+
+**Dependency line used by the workspace.**
+
+```toml
+blake3 = { version = "1.8.9", default-features = false, features = [
+    "pure", "no_sse2", "no_sse41", "no_avx2", "no_avx512",
+] }
+```
+
+**Consequences.**
+
+- The host tests and the kernel run the same portable code path. The instruction counts
+  that iai-callgrind reports do not depend on the host CPU.
+- The slot header carries two 32-byte hashes, as the design doc's layout already assumes.
+- Verus cannot see into `blake3`. The hash is called through one wrapper marked
+  `#[verifier::external_body]`, whose postcondition ties it to an uninterpreted spec
+  function. That wrapper is a trusted assumption and belongs in
+  `crates/tardis-slot/src/axioms.rs` with the other three.
+
+## How the verified crate is built
+
+`tardis-slot` is one source tree consumed by two toolchains (**measured** with a probe
+crate that contained a spec function, a proof, a loop and an external-body call to
+`blake3`).
+
+| Use | Command | Toolchain |
+|---|---|---|
+| Verify, including dependencies | `cargo verus verify -p tardis-slot` | 1.100.1, chosen by `cargo-verus` |
+| Verify this crate only | `cargo verus focus -p tardis-slot` | 1.100.1 |
+| Host build and tests | `cargo build`, `cargo test` | 1.97.0 from `rust-toolchain.toml` |
+| Kernel build | `cargo build -p tardis-slot --target x86_64-unknown-none` | 1.97.0 |
+
+- `vstd` is published on crates.io. Version `0.0.0-2026-12-06-0432` matches the installed
+  Verus, and it is pinned exactly. With `default-features = false` it is `no_std` and needs
+  no allocator.
+- A plain `cargo build` erases ghost code through the `verus!` macro. No Verus binary is
+  needed to build, test or ship the crate.
+- The crate opts in with `[package.metadata.verus] verify = true` and imports
+  `vstd::prelude::*` in its root.
+- `cargo verus verify` re-verifies `vstd` on every run, which takes over two minutes.
+  `cargo verus focus` skips dependencies and takes about 25 seconds for a small crate. Use
+  `focus` while iterating and `verify` in CI.
+- `rust-toolchain.toml` does not disturb `cargo verus`.
+- Clippy sees the erased executable code inside `verus!` and reports on it as usual.
+- `rustfmt` does not format the body of a non-empty `verus!` block. `cargo verus fmt` does,
+  through `verusfmt` (installed with `cargo install verusfmt`). The two disagree only about
+  an empty `verus! {}` block.
+
+## Workspace arrangement
+
+One workspace, one lockfile, one set of lints.
+
+- `crates/tardis-slot` and `crates/tardis-harness` are the `default-members`. A bare
+  `cargo build`, `cargo test`, `cargo clippy` or `cargo llvm-cov` builds host crates only.
+- `crates/tardis-kernel` will be listed in `members` and left out of `default-members`. It
+  is built with `cargo build -p tardis-kernel --target x86_64-unknown-none`.
+- Host commands must not pass `--workspace`, which would build the kernel for the host.
+
+This was preferred to a separate kernel workspace because the kernel and the host tests
+must use the same `tardis-slot` and `blake3` versions and features. A second lockfile
+could drift.
+
+Clippy `pedantic` and `nursery` are warnings in the workspace lints and errors in CI:
+
+```
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+```
+
+## Not verified
+
+- Booting a kernel through Limine under these QEMU flags.
+- The local APIC timer arithmetic was read from source and not run. The PIT was run.
+- Durability across a host crash or host power loss. Only a QEMU process kill was tested,
+  which is what the harness does.
+- Determinism across two hosts. The design doc requires that test; the facts above only
+  explain why it should pass.
+- `cargo fuzz`, `cargo llvm-cov` and iai-callgrind are installed (0.13.2, 0.9.4 and runner
+  0.16.2). None was run against the workspace in this stage.

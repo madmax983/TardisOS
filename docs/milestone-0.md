@@ -1,0 +1,332 @@
+# TardisOS Milestone 0: The Counter That Survives the Plug
+
+Nov 16, 2026 · Mark Masterson
+
+## Summary
+
+Milestone 0 proves the persistence core end to end: a kernel boots under QEMU, increments a counter, and resumes from a committed value after power is cut at any instant.
+
+The demo is three steps. Boot and watch the counter climb. Kill the VM at a random moment. Boot again and watch the counter continue instead of restarting.
+
+Everything else waits. Out of scope for this milestone:
+
+- HolyRust, the std port and anything to do with rustc
+- The path-to-cell namespace
+- More than one task
+- Retaining epochs older than the two slots
+- Real hardware
+
+## Commandments and settled decisions
+
+These are fixed. Agents do not reopen them.
+
+| Decision | What it means for Milestone 0 |
+|---|---|
+| No disk format | The block device holds two checkpoint slots and nothing else. No superblock, no journal, no fsck. |
+| Names over cells | A filesystem is later a thin path-to-cell map in the persistent heap. Milestone 0 has no names at all. |
+| Ping-pong slots, not an append-only log | Commits alternate between slot A and slot B. Compaction never exists. |
+| Abstract cell and delta model | State is cells, not sectors. Deltas sequence by override. Disjoint writes within an epoch combine as a partial commutative monoid. |
+| Checkpoint trigger is an instruction count | The interval N is a build-time setting. Wall-clock time never triggers a checkpoint. |
+| Determinism is a hard requirement | Same starting state and same N give byte-identical checkpoints. |
+| One address space, ring 0 | No process boundary and no syscall layer to design. |
+| HolyRust is real Rust | Not a Milestone 0 concern, but nothing here may block a later std port. |
+
+## Boundary
+
+The slot logic is proved. The boot path, drivers and display are tested.
+
+**Must be formally true (Verus, over the slot model):**
+
+- At every instant during a commit, at least one slot holds a complete, valid checkpoint.
+- Recovery is a pure function of the two slots and picks the valid one with the highest epoch.
+- Recovered state equals the state at a committed epoch boundary, exactly. No blend of two epochs.
+- Epochs never go backward across any sequence of commits and crashes.
+- Checkpoint encoding is a function of the abstract state, so equal states give equal bytes.
+
+**Must be observably true (tests, under QEMU):**
+
+- The counter resumes at or after the last commit the kernel acknowledged.
+- The counter resets to zero only when no commit was ever acknowledged.
+- Damage to one slot never prevents boot.
+- Damage to both slots is reported loudly, never as a silent fresh start.
+- Two runs from the same image produce identical slot bytes at the same epoch.
+
+**Trusted, not proved (stated as assumptions in the spec):**
+
+- A crash only damages sectors that were being written. Other sectors keep their contents.
+- A write is durable once a flush after it returns.
+- The checksum never accepts damaged bytes. This is an idealization, and the hash choice below keeps it honest.
+
+## Storage model
+
+The machine's durable state is a store of cells, and a checkpoint is that store stamped with an epoch.
+
+**Algebra.** A `Store` maps cell ids to values. A `Delta` is a partial map holding the cells an epoch wrote. Applying a delta overrides the store, and deltas compose the same way, which gives a monoid with the empty delta as identity. Writes inside one epoch from disjoint footprints combine by disjoint union, defined only when the footprints do not overlap. Milestone 0 has one writer, so the disjoint-union law is specified but only exercised trivially.
+
+**Epochs.** An epoch is a `u64` that increases by one per commit. Epoch 0 is the initial state and is never written to disk.
+
+**Device layout.** Two fixed-size slots, A then B, sized at image build time. Each slot is one header sector followed by payload sectors.
+
+| Header field | Size | Purpose |
+|---|---|---|
+| Magic and format version | 8 bytes | Rejects a blank or foreign device |
+| Epoch | 8 bytes | Orders the two slots |
+| Payload length | 8 bytes | Bytes of encoded store that follow |
+| Payload hash | 32 bytes | Detects a torn payload |
+| Header hash | 32 bytes | Detects a torn header; covers every field above |
+
+**Commit protocol.** The kernel stops the task, then:
+
+1. Picks the target: the slot that recovery would not choose.
+2. Writes the payload sectors of the target.
+3. Flushes.
+4. Writes the target's header sector. This is the commit point.
+5. Flushes, then acknowledges the commit and resumes the task.
+
+The good slot is never written during a commit. A crash before step 4 completes leaves the target with a header that fails its hash or no longer matches its payload, so it reads as invalid.
+
+**Recovery.** Decode both slots. Choose the valid one with the higher epoch. If neither is valid, report it and start from epoch 0.
+
+**Encoding.** Cells are serialized in ascending cell id order with no padding, no uninitialized bytes and no timestamps. That makes the encoding a function of the store, which determinism depends on.
+
+## SPEC: Verus slot model
+
+The model has two layers: an abstract disk of two slots where the invariants live, and a byte layer that must refine it.
+
+This stub has not been run through Verus. Treat it as the intended shape, and expect syntax fixes on first verify.
+
+```rust
+use vstd::prelude::*;
+
+verus! {
+
+pub type CellId = nat;
+pub type Value = Seq<u8>;
+pub type Store = Map<CellId, Value>;
+pub type Delta = Map<CellId, Value>;
+
+/// Sequencing: a later write overrides an earlier one.
+pub open spec fn apply(s: Store, d: Delta) -> Store {
+    s.union_prefer_right(d)
+}
+
+/// Within-epoch landing is defined only for disjoint footprints.
+pub open spec fn disjoint(a: Delta, b: Delta) -> bool {
+    a.dom().disjoint(b.dom())
+}
+
+pub struct Checkpoint {
+    pub epoch: nat,
+    pub store: Store,
+}
+
+pub enum Slot {
+    Valid(Checkpoint),
+    Invalid,
+}
+
+pub enum Which { A, B }
+
+pub struct Disk {
+    pub a: Slot,
+    pub b: Slot,
+}
+
+pub open spec fn get(d: Disk, w: Which) -> Slot {
+    match w { Which::A => d.a, Which::B => d.b }
+}
+
+pub open spec fn other(w: Which) -> Which {
+    match w { Which::A => Which::B, Which::B => Which::A }
+}
+
+/// The slot recovery chooses, if any.
+pub open spec fn latest(d: Disk) -> Option<Which> {
+    match (d.a, d.b) {
+        (Slot::Valid(x), Slot::Valid(y)) =>
+            Some(if x.epoch >= y.epoch { Which::A } else { Which::B }),
+        (Slot::Valid(_), Slot::Invalid) => Some(Which::A),
+        (Slot::Invalid, Slot::Valid(_)) => Some(Which::B),
+        (Slot::Invalid, Slot::Invalid) => None,
+    }
+}
+
+pub open spec fn recover(d: Disk) -> Option<Checkpoint> {
+    match latest(d) {
+        Some(w) => match get(d, w) {
+            Slot::Valid(c) => Some(c),
+            Slot::Invalid => None,
+        },
+        None => None,
+    }
+}
+
+/// One device-visible step while committing `next` into target `t`.
+/// A crash may stop the machine after any step.
+pub open spec fn commit_step(
+    pre: Disk, post: Disk, t: Which, next: Checkpoint,
+) -> bool {
+    // The good slot is never touched.
+    &&& get(post, other(t)) == get(pre, other(t))
+    // The target is either torn or fully committed.
+    &&& (get(post, t) == Slot::Invalid || get(post, t) == Slot::Valid(next))
+}
+
+/// Spine lemma: covers invariants 1, 3 and epoch monotonicity.
+proof fn commit_step_safe(
+    pre: Disk, post: Disk, t: Which, next: Checkpoint, good: Checkpoint,
+)
+    requires
+        get(pre, other(t)) == Slot::Valid(good),
+        next.epoch > good.epoch,
+        commit_step(pre, post, t, next),
+    ensures
+        get(post, other(t)) == Slot::Valid(good),
+        recover(post) == Some(good) || recover(post) == Some(next),
+        recover(post).unwrap().epoch >= good.epoch,
+{
+    // PROOF OBLIGATION: case split on t and on get(post, t).
+}
+
+// ---- Byte layer ----
+
+/// Decoding of raw device bytes into the abstract disk.
+/// Defined by the header layout; a slot is Valid only if both hashes check.
+pub uninterp spec fn decode(bytes: Seq<u8>) -> Disk;
+
+/// Canonical encoding. Being a spec function is what gives determinism.
+pub uninterp spec fn encode(c: Checkpoint) -> Seq<u8>;
+
+pub trait BlockDevice {
+    spec fn view(&self) -> Seq<u8>;
+    fn write_sector(&mut self, lba: Lba, data: &[u8; 512]) -> Result<(), DevError>;
+    fn flush(&mut self) -> Result<(), DevError>;
+}
+
+/// Exec recovery refines the spec.
+/// ensures: result's view == recover(decode(dev.view()))
+pub fn recover_exec<D: BlockDevice>(dev: &D) -> Option<CheckpointImage>;
+
+/// Exec commit: every intermediate device state satisfies commit_step,
+/// and on Ok the final state has get(_, t) == Slot::Valid(next).
+pub fn commit_exec<D: BlockDevice>(
+    dev: &mut D, next: &CheckpointImage,
+) -> Result<(), DevError>;
+
+} // verus!
+```
+
+The `write_sector` contract carries the crash model: after a crash, the written sector holds old bytes, new bytes or garbage, and every other sector is unchanged.
+
+## PROOF: invariants and lemma order
+
+Five invariants, proved spine first. The abstract lemmas should be near-automatic; the byte-layer refinement is where the real work is.
+
+| # | Invariant | Statement |
+|---|---|---|
+| I1 | Always one good slot | Every state reachable during a commit has a valid slot holding the pre-commit checkpoint or the new one. |
+| I2 | Recovery is pure and maximal | `recover` is a function of the two slots and returns the valid checkpoint with the highest epoch. |
+| I3 | No torn state | After any crash, `recover` returns exactly the pre-commit checkpoint or exactly the new one. |
+| I4 | Bounded loss | The recovered epoch is at least the last acknowledged epoch, so at most N instructions of work are lost. |
+| I5 | Determinism | Equal stores at equal epochs encode to equal bytes. |
+
+Proof order:
+
+1. `commit_step_safe`. The spine lemma in the stub. Gives I1 and I3 for a single step.
+2. `recover_is_max`. For any disk, no valid slot has a higher epoch than the one `recover` returns. Gives I2.
+3. `commit_trace_safe`. Induction over a sequence of steps, using lemma 1. Extends I1 and I3 to a whole commit with a crash anywhere.
+4. `epochs_monotone`. Induction over a sequence of commits and crashes. The recovered epoch never decreases.
+5. `ack_implies_durable`. Once `commit_exec` returns Ok, every later crash recovers an epoch at least that high. Gives I4, given that commits stop the task.
+6. `encode_canonical`. `encode` depends only on the checkpoint value, and `decode` inverts it. Gives I5 at the storage layer.
+7. `bytes_refine_slots`. A torn write at the byte layer, under the crash model, maps to a `commit_step` at the slot layer. This is the hard one and it leans on the hash assumption.
+
+I5 at the whole-machine level also needs the kernel to be a deterministic function of state and instruction count. That part is tested in Milestone 0, not proved.
+
+If lemma 7 fights back, treat it as a design smell and simplify the header layout before adding proof machinery.
+
+## RED: failing tests first
+
+Every test below is written and failing before any kernel code exists.
+
+The harness reads the kernel's serial output. The kernel prints `TICK <counter>` as it counts, `COMMIT <epoch> <counter>` only after the final flush returns, and `RESUME <epoch> <counter>` or `NO VALID CHECKPOINT` at boot.
+
+| Test | Kind | Asserts |
+|---|---|---|
+| Clean reboot | Happy path | After k commits and a clean stop, the next boot prints `RESUME` with the last `COMMIT` values and keeps counting. |
+| Kill before first commit | Boundary | Boot prints `NO VALID CHECKPOINT` and starts at 0. This is the only legitimate zero. |
+| Kill anywhere | Property (proptest) | Over a random schedule of kill times across many boots: each `RESUME` counter is at least the last `COMMIT` seen and at most the last `TICK` seen. |
+| Epochs never regress | Property (proptest) | Across the same schedules, `RESUME` epochs are non-decreasing from boot to boot. |
+| Torn target slot | Fault injection | Corrupt random sector ranges of the older slot in the image. Boot resumes from the newer slot, unchanged. |
+| Damaged latest slot | Fault injection | Corrupt the newer slot's header or payload. Boot resumes from the older slot's epoch. |
+| Both slots damaged | Fault injection | Boot prints `NO VALID CHECKPOINT`. It never resumes with invented values. |
+| Slot codec model test | Property (proptest, host) | Drive the verified slot crate against a simulated device that tears writes at arbitrary byte offsets. Results match a plain-Rust oracle of `recover`. |
+| Decoder fuzz | Fuzz (cargo-fuzz, host) | Arbitrary bytes never panic the decoder and never decode as valid with a failing hash. |
+| Determinism | Property | Two runs from the same image with the same N produce byte-identical slots at epoch k. |
+
+The kill-anywhere tests run QEMU with a write-through disk cache, so a completed flush in the guest is on the host image when the process dies.
+
+Any bug found during the milestone gets its own regression test in this table before it is fixed.
+
+## GREEN: minimal implementation
+
+Three crates, with the verified core kept small and the kernel treated as glue around it.
+
+| Crate | Role | Verified | Runs on |
+|---|---|---|---|
+| `tardis-slot` | Slot codec, `recover_exec`, `commit_exec`, the `BlockDevice` trait | Yes, Verus | `no_std`; host and kernel |
+| `tardis-kernel` | Boot, serial, text output, block driver, checkpoint trigger, the counter task | No | `no_std`; QEMU |
+| `tardis-harness` | QEMU launcher, kill scheduler, serial parser, image corrupter | No | `std`, Tokio |
+
+Build order:
+
+1. `tardis-slot` spec and proofs, lemmas 1 to 6.
+2. Host tests for `tardis-slot` against the simulated tearing device, plus the decoder fuzz target.
+3. `tardis-slot` exec code until proofs verify and host tests pass. Then lemma 7.
+4. `tardis-harness` with the QEMU tests written and failing.
+5. Kernel boot to a serial line, then the block driver behind `BlockDevice`.
+6. The counter task, the checkpoint trigger and the stop-the-task commit.
+7. Recovery at boot: restore the task's pages and saved context, then resume it.
+8. Counter on the framebuffer. Serial stays the test oracle.
+
+House rules apply:
+
+- Newtypes for `Epoch`, `Lba`, `SlotId` and `CellId` in exec code. No raw integers across function boundaries.
+- `thiserror` for `tardis-slot` errors, `anyhow` in the harness. No `unwrap()` outside tests.
+- CI runs fmt, clippy with pedantic and nursery, Verus, tests, then coverage. Host crates hold 85% or better.
+- An iai-callgrind benchmark on checkpoint encode, so the commit cost has a deterministic baseline from day one.
+
+One harness caveat: the upper bound in the kill-anywhere test assumes serial output is not lost when QEMU is killed. If it proves flaky, keep the lower bound and the epoch property, and drop the upper bound.
+
+## Open decisions
+
+Seven choices, each with a recommendation. The chosen options are recorded in `docs/adr/`.
+
+| Decision | Options | Recommendation |
+|---|---|---|
+| Architecture | x86_64 or riscv64 | x86_64. Any spare PC becomes a test machine, a framebuffer comes from the bootloader, and it suits a later Cranelift JIT. riscv64 has the cleaner boot if you would rather skip PC legacy. |
+| Bootloader | Limine, the bootloader crate, or hand-rolled UEFI | Limine. It hands over a framebuffer and memory map and stays out of the way. |
+| Block device | virtio-blk, NVMe, AHCI | virtio-blk. Smallest driver, and it has an explicit flush request. |
+| Instruction-count source | QEMU's deterministic instruction counting with a timer, a hardware performance counter interrupt, or counted safe points in the task | Specify the trigger abstractly as N machine steps. Under QEMU, use its instruction-counting mode. Defer real hardware, where counter interrupts are known to be imprecise. |
+| What a checkpoint captures | The counter cell only, or the task's pages plus its saved register context | Pages plus saved context. Otherwise the demo re-initializes a task instead of resuming one, which misses the point. |
+| Full image or delta per commit | Write the whole store each time, or only changed cells | Full image. The store is a few pages, and it is the delta applied to the empty store. Incremental deltas arrive with retention. |
+| Hash | CRC32C or a 256-bit hash such as BLAKE3 | A 256-bit hash. The proof assumes damaged bytes never validate, and a 32-bit checksum makes that assumption weak. |
+
+The tool behavior in this table is from memory and was not checked against current documentation. Have an agent confirm QEMU's instruction-counting and disk-cache flags, and `no_std` support in the chosen hash crate, before work starts.
+
+## Definition of done
+
+Milestone 0 is done when every box below is ticked, with no TODO, FIXME or stub left in the three crates.
+
+- [ ] The seven open decisions are recorded in an ADR under `docs/adr/`
+- [ ] The Verus slot model verifies, with lemmas 1 to 7 proved and no `assume`
+- [ ] The three trusted assumptions are written as explicit axioms in one file
+- [ ] Every test in the RED table exists and passes
+- [ ] The kill-anywhere property has run at least 1,000 kill schedules without a failure
+- [ ] The determinism test passes on two separate hosts
+- [ ] The decoder fuzz target has run for an hour with no findings
+- [ ] Host crates meet the coverage floor, and CI is green end to end
+- [ ] The iai-callgrind baseline for checkpoint encode is committed
+- [ ] The counter is visible on the framebuffer and survives a pulled plug in a recorded demo
+- [ ] `CLAUDE.md` and public API doc comments are written for all three crates
+
+Milestone 1 picks up the path-to-cell namespace and the retention question: whether old epochs are kept as deltas so a path can be opened as of a past moment.

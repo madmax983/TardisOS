@@ -11,8 +11,8 @@ use vstd::prelude::*;
 use crate::algebra::Store;
 #[cfg(verus_only)]
 use crate::axioms::{
-    after_write, crash_model, lemma_after_write_wf, lemma_with_sector, sector, with_sector,
-    DevState,
+    after_write, crash_model, lemma_after_write_wf, lemma_quiescent_reads_intact,
+    lemma_with_sector, sector, with_sector, DevState,
 };
 #[cfg(verus_only)]
 use crate::codec::{
@@ -181,10 +181,9 @@ pub proof fn lemma_crash_axioms_have_a_model(s: DevState, c: Seq<u8>, lba: nat)
     ensures
         c.len() == s.persisted.len(),
         lba < s.sectors() && !s.in_flight(lba) ==> sector(c, lba) == sector(s.persisted, lba),
-        (lba == 0 || lba == s.slot_sectors) && decode_header(sector(c, lba)) is Some ==> sector(
-            c,
-            lba,
-        ) == sector(s.persisted, lba) || s.written(lba, sector(c, lba)),
+        (lba == 0 || lba == s.slot_sectors) && s.header_writes_clean(lba) && decode_header(
+            sector(c, lba),
+        ) is Some ==> sector(c, lba) == sector(s.persisted, lba) || s.written(lba, sector(c, lba)),
         crash_model(s, s.persisted),
 {
 }
@@ -264,6 +263,8 @@ pub proof fn witness_crash_model(s: DevState, lba: nat, data: Seq<u8>)
     }
     let b = blank_device();
     assert(b.wf()) by {
+        lemma_quiescent_reads_intact(b, 0);
+        lemma_quiescent_reads_intact(b, b.slot_sectors);
         assert forall|k: nat| k < b.sectors() && !b.in_flight(k) implies #[trigger] sector(
             b.current,
             k,

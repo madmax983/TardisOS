@@ -1,0 +1,72 @@
+# CI for the TardisOS workspace, in the order the design document gives:
+# fmt, clippy (pedantic and nursery as errors), Verus, tests, coverage.
+#
+# STATUS: this workflow has not run yet. It was written where GitHub cannot be reached.
+# Every `run` command below was run by hand, except the steps that install tools and
+# build Verus. Expect to fix those on the first run.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # The Verus commit that matches `vstd = "=0.0.0-2026-12-06-0432"` in Cargo.toml
+  # (tag release/rolling/0.2026.12.06.d8ac11a). Change both together.
+  VERUS_COMMIT: d8ac11accc6e2977d3f2b528d81cca437b47f18f
+  VERUS_TOOLCHAIN: 1.100.1
+
+jobs:
+  host:
+    name: fmt, clippy, tests, no_std build, coverage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # rust-toolchain.toml selects the toolchain, its components and the
+      # x86_64-unknown-none target.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo install --locked verusfmt cargo-llvm-cov
+      - run: cargo fmt --all --check
+      - run: verusfmt --check crates/tardis-slot/src/*.rs
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: scripts/test-verify-guard.sh
+      - run: cargo test
+      - run: cargo build -p tardis-slot --target x86_64-unknown-none
+      - run: cargo llvm-cov -p tardis-slot --fail-under-lines 85
+      # The fuzz crate is its own workspace; it is formatted with the pinned toolchain.
+      - working-directory: crates/tardis-slot/fuzz
+        run: cargo fmt --check
+
+  verus:
+    name: Verus
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Verus and cargo-verus at the pinned commit
+        run: |
+          rustup toolchain install "$VERUS_TOOLCHAIN" --component rustc-dev,llvm-tools,rustfmt
+          git init "$HOME/verus"
+          cd "$HOME/verus"
+          git fetch --depth 1 https://github.com/verus-lang/verus "$VERUS_COMMIT"
+          git checkout FETCH_HEAD
+          cd source
+          ./tools/get-z3.sh
+          # shellcheck disable=SC1091
+          source ../tools/activate
+          vargo build --release
+          echo "$HOME/verus/source/target-verus/release" >> "$GITHUB_PATH"
+      - run: verus --version
+      - run: scripts/verify.sh
+
+  fuzz:
+    name: fuzz crate (clippy, build)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --component clippy
+      - run: cargo install --locked cargo-fuzz
+      - working-directory: crates/tardis-slot/fuzz
+        run: cargo +nightly clippy --all-targets -- -D warnings
+      - working-directory: crates/tardis-slot
+        run: cargo +nightly fuzz build

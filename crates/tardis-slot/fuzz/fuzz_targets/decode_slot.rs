@@ -10,5 +10,6 @@ use libfuzzer_sys::fuzz_target;
 use tardis_slot_fuzz::check_decode;
 
 fuzz_target!(|data: &[u8]| {
-    check_decode(data);
+    // Whether the input decoded does not matter here: the checks are in `check_decode`.
+    let _decoded = check_decode(data);
 });

@@ -54,7 +54,10 @@ pub trait BlockDevice {
     /// On success reads see the new data, and the write is pending: until a later
     /// [`flush`](BlockDevice::flush) returns, a crash may leave the sector with its old
     /// contents, the new data, or damaged bytes. On failure the sector is pending all
-    /// the same and its contents are unknown. No other sector is affected either way.
+    /// the same and reads return some mixture of its old contents and the new data
+    /// (for a header sector, a mixture that does not pass the header checks unless it
+    /// is one of the two; see trusted assumption 3 in [`crate::axioms`]). No other
+    /// sector is affected either way.
     ///
     /// # Errors
     ///

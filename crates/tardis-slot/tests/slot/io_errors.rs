@@ -42,6 +42,13 @@ fn device_errors_convert_and_display() {
     let out_of_range = SlotError::from(DevError::OutOfRange(tardis_slot::Lba(9)));
     assert!(out_of_range.to_string().contains('9'));
     assert!(!IO.to_string().is_empty());
+    let not_newer = SlotError::EpochNotNewer {
+        recovered: tardis_slot::Epoch(41),
+        requested: tardis_slot::Epoch(17),
+    };
+    let text = not_newer.to_string();
+    assert!(text.contains("41") && text.contains("17"), "{text}");
+    assert!(!text.contains("Epoch"), "newtypes print as numbers: {text}");
 }
 
 #[test]
@@ -116,7 +123,7 @@ fn a_commit_reports_a_failed_write_and_recovery_survives_it() {
                 "write {n} of {writes}"
             );
 
-            // After a device error the device is treated as crashed.
+            // This caller reboots after the device error.
             let mut dev = dev.crash(&[fate]);
             assert_eq!(dev.slot_image(SlotId::B), good);
             let post = recovered(&mut dev);
@@ -130,7 +137,7 @@ fn a_commit_reports_a_failed_write_and_recovery_survives_it() {
 
 #[test]
 fn a_failed_payload_write_never_commits() {
-    // Every write but the last is a payload write.
+    // Every write but the last zeroes the old header or is a payload write.
     let writes = count(commit_next, |op| matches!(op, Op::Write(_)));
     for n in 0..writes - 1 {
         let mut dev = start();
@@ -175,17 +182,38 @@ fn a_commit_is_not_acknowledged_when_a_flush_fails() {
     }
 }
 
+/// The first flush of a commit makes durable whatever an earlier call left unflushed.
+/// When it fails, the commit stops before its first write.
 #[test]
-fn a_failed_payload_flush_stops_the_commit_before_the_header() {
+fn a_failed_first_flush_stops_the_commit_before_any_write() {
     let mut dev = start();
     dev.inject(Fault::Flush(0));
     assert_eq!(commit_exec(&mut dev, &patterned(3)), Err(IO));
+    assert_eq!(dev.written_lbas(), Vec::<u64>::new());
+    assert_eq!(dev.pending_len(), 0);
+    assert_eq!(recovered(&mut dev), Some(pre()));
+}
+
+/// The flushes of a commit are: the first one, the payload flush, the header flush.
+#[test]
+fn a_failed_payload_flush_stops_the_commit_before_the_header() {
+    let mut dev = start();
+    dev.inject(Fault::Flush(1));
+    assert_eq!(commit_exec(&mut dev, &patterned(3)), Err(IO));
     let header_lba = dev.slot_start(SlotId::A);
-    assert!(
-        !dev.written_lbas().contains(&header_lba),
-        "header written over an unflushed payload"
+    assert_eq!(
+        dev.written_lbas()
+            .iter()
+            .filter(|lba| **lba == header_lba)
+            .count(),
+        1,
+        "the header sector is zeroed once and not written again"
     );
-    assert_eq!(recovered(&mut dev.crash(&[Fate::Kept])), Some(pre()));
+    // Even if every unflushed write lands, the header sector holds zeros, not the new
+    // header over an unflushed payload.
+    let mut dev = dev.crash(&[Fate::Kept]);
+    assert!(dev.slot_image(SlotId::A)[..512].iter().all(|b| *b == 0));
+    assert_eq!(recovered(&mut dev), Some(pre()));
 }
 
 #[test]

@@ -26,6 +26,7 @@ pub const MAGIC: [u8; 8] = *b"TARDIS\x01\x00";
 /// # Panics
 ///
 /// When the decoder accepted input that fails one of the checks above.
+#[must_use]
 pub fn check_decode(data: &[u8]) -> bool {
     let Ok(image) = decode_slot(data) else {
         return false;
@@ -83,9 +84,11 @@ pub fn check_decode(data: &[u8]) -> bool {
     true
 }
 
-/// Rewrites the payload length, payload hash and header hash of `data` so that only
-/// the magic, the reserved bytes, the epoch and the payload grammar are left to reject
-/// it. Without this a fuzzer cannot get past the hashes to the payload decoder.
+/// Makes the hashes and the payload length of `data` valid.
+///
+/// Rewrites the payload length, payload hash and header hash so that only the magic,
+/// the reserved bytes, the epoch and the payload grammar are left to reject the input.
+/// Without this a fuzzer cannot get past the hashes to the payload decoder.
 ///
 /// Input shorter than a header sector is returned unchanged.
 #[must_use]

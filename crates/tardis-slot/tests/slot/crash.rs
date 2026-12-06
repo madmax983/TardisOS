@@ -8,7 +8,7 @@
 //!   acknowledged commit.
 
 use proptest::prelude::*;
-use tardis_slot::{commit_exec, CheckpointImage, DevError, SlotError, SlotId};
+use tardis_slot::{commit_exec, CellId, CheckpointImage, DevError, Epoch, SlotError, SlotId};
 
 use crate::driver::{device_with, patterned, recovered, run, Observation};
 use crate::oracle::{self, epoch_of, Recovered};
@@ -16,6 +16,10 @@ use crate::sim::{Fate, SimDevice, SECTOR};
 use crate::strategies::schedule;
 
 const SLOT_SECTORS: u64 = 4;
+
+/// How many of the images that first appear at level 2 the multi-crash test starts a
+/// third commit from.
+const LEVEL_3_SAMPLE: usize = 40;
 
 /// Crash fates worth trying at every step: whole, lost, garbage, and tears at the
 /// boundaries of every header field (8, 16, 24, 56, 88) and around them.
@@ -50,6 +54,23 @@ fn fate_catalogue() -> Vec<Vec<Fate>> {
         all.push(vec![Fate::TornSuffix(n)]);
         all.push(vec![Fate::Kept, Fate::TornPrefix(n)]);
     }
+    // Tears that are not a prefix or a suffix: a window over each run of header
+    // fields, single bytes of the epoch, and byte-by-byte mixtures.
+    let edges = [0, 8, 16, 24, 56, 88, SECTOR];
+    for (i, from) in edges.iter().enumerate() {
+        for to in &edges[i + 1..] {
+            all.push(vec![Fate::TornWindow(*from, *to)]);
+        }
+    }
+    for at in [0, 8, 9, 16, 87] {
+        all.push(vec![Fate::TornWindow(at, at + 1)]);
+        all.push(vec![Fate::TornWindow(at, at + 1), Fate::Kept]);
+    }
+    for seed in 0..4 {
+        all.push(vec![Fate::Scattered(seed)]);
+        all.push(vec![Fate::Scattered(seed), Fate::Kept]);
+        all.push(vec![Fate::Dropped, Fate::Scattered(seed)]);
+    }
     all
 }
 
@@ -76,7 +97,7 @@ fn starting_points() -> Vec<(&'static str, SimDevice, CheckpointImage)> {
             "same store as the stale target",
             device_with(SLOT_SECTORS, &[patterned(1), patterned(2)]),
             CheckpointImage {
-                epoch: tardis_slot::Epoch(3),
+                epoch: Epoch(3),
                 cells: patterned(1).cells,
             },
         ),
@@ -132,6 +153,196 @@ fn a_crash_at_any_step_recovers_the_old_checkpoint_or_the_new_one() {
                 }
             }
         }
+    }
+}
+
+/// The fates of the multi-crash test: each tear of a header sector alone, and with the
+/// write before it kept or lost (the zeroed header and the first payload sector are
+/// pending together).
+fn tear_catalogue() -> Vec<Vec<Fate>> {
+    let edges = [0, 8, 16, 24, 56, 88, SECTOR];
+    let mut tears = Vec::new();
+    for (i, from) in edges.iter().enumerate() {
+        tears.push(Fate::TornPrefix(*from));
+        tears.push(Fate::TornSuffix(*from));
+        for to in &edges[i + 1..] {
+            tears.push(Fate::TornWindow(*from, *to));
+        }
+    }
+    for at in [1, 9, 87] {
+        tears.push(Fate::TornPrefix(at));
+        tears.push(Fate::TornSuffix(at));
+    }
+    for at in [0, 8, 9, 16, 87] {
+        tears.push(Fate::TornWindow(at, at + 1));
+    }
+    tears.push(Fate::Scattered(1));
+    tears.push(Fate::Garbage(1));
+
+    let mut all = vec![vec![Fate::Kept], vec![Fate::Dropped]];
+    for tear in tears {
+        all.push(vec![tear]);
+        all.push(vec![tear, Fate::Kept]);
+        all.push(vec![tear, Fate::Dropped]);
+    }
+    all
+}
+
+/// One commit of `next` on a copy of `start`, cut after `cut` writes and flushes and
+/// crashed with `fates`. Checks I1, I3 and I4 for it against the oracle and returns the
+/// device the next boot finds.
+fn crash_one_commit(
+    start: &SimDevice,
+    slot_sectors: u64,
+    next: &CheckpointImage,
+    cut: usize,
+    fates: &[Fate],
+    case: &dyn Fn() -> String,
+) -> SimDevice {
+    let pre = oracle::recover(start.image(), slot_sectors);
+    let target = pre.as_ref().map_or(SlotId::A, |(slot, _)| slot.other());
+    let committed: Recovered = Some((target, next.clone()));
+
+    let mut dev = start.clone();
+    dev.cut_power_after(cut);
+    let result = commit_exec(&mut dev, next);
+    assert!(
+        matches!(result, Ok(()) | Err(SlotError::Device(DevError::Io))),
+        "{}: {result:?}",
+        case()
+    );
+
+    let mut dev = dev.crash(fates);
+    let post = recovered(&mut dev);
+    assert!(
+        post == pre || post == committed,
+        "{}: recovered {post:?}",
+        case()
+    );
+    assert_eq!(
+        post,
+        oracle::recover(dev.image(), slot_sectors),
+        "{}",
+        case()
+    );
+    assert_eq!(
+        dev.slot_image(target.other()),
+        start.slot_image(target.other()),
+        "{}: the good slot changed",
+        case()
+    );
+    if result.is_ok() {
+        assert_eq!(
+            post,
+            committed,
+            "{}: an acknowledged commit was lost",
+            case()
+        );
+    }
+    dev
+}
+
+/// I1 and I3 for commits that start from what earlier crashes left behind.
+///
+/// Level 1 crashes one commit at every step with every fate, from clean devices, and
+/// keeps every distinct device image that results. Level 2 starts a commit from each of
+/// those images and crashes it the same way; level 3 does it once more from a sample.
+/// The stores are chosen so that one is the empty store, one is a prefix of another
+/// and one is unrelated, and a later attempt reuses the epoch of an abandoned one: the
+/// cases in which the remnant of an abandoned header could be completed by a later
+/// tear.
+#[test]
+fn crashes_of_commits_started_from_post_crash_images_are_safe() {
+    use std::collections::BTreeSet;
+    const SMALL: u64 = 2;
+    let stores: [Vec<(CellId, Vec<u8>)>; 4] = [
+        Vec::new(),
+        vec![(CellId(1), vec![7; 8])],
+        vec![(CellId(1), vec![7; 8]), (CellId(2), vec![9; 40])],
+        vec![(CellId(3), vec![1; 100])],
+    ];
+    let image = |epoch: u64, store: usize| CheckpointImage {
+        epoch: Epoch(epoch),
+        cells: stores[store].clone(),
+    };
+    let fates = tear_catalogue();
+
+    // Every crash of a commit of every store, from `start`.
+    let crash_all = |start: &SimDevice, level: usize, found: &mut BTreeSet<Vec<u8>>| {
+        let recovered_epoch = epoch_of(&oracle::recover(start.image(), SMALL));
+        for store in 0..stores.len() {
+            let next = image(recovered_epoch + 1, store);
+            let steps = commit_length(start, &next);
+            for cut in 0..=steps {
+                for fates in &fates {
+                    let case = || {
+                        format!(
+                            "level {level}, store {store} at epoch {}, cut {cut} of {steps}, \
+                             {fates:?}, from headers {:02x?} and {:02x?}",
+                            next.epoch.0,
+                            &start.slot_image(SlotId::A)[..88],
+                            &start.slot_image(SlotId::B)[..88]
+                        )
+                    };
+                    let dev = crash_one_commit(start, SMALL, &next, cut, fates, &case);
+                    found.insert(dev.image().to_vec());
+                }
+            }
+        }
+    };
+
+    let clean = [
+        SimDevice::blank(SMALL),
+        device_with(SMALL, &[image(1, 1)]),
+        device_with(SMALL, &[image(1, 1), image(2, 3)]),
+        SimDevice::from_image(SMALL, vec![0xFF; 4 * SECTOR]),
+    ];
+    let mut level1 = BTreeSet::new();
+    for start in &clean {
+        crash_all(start, 1, &mut level1);
+    }
+    assert!(level1.len() > 100, "only {} images", level1.len());
+
+    // Level 2 is a few million commits; spread it over the available cores.
+    let starts: Vec<&Vec<u8>> = level1.iter().collect();
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut level2 = BTreeSet::new();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = starts
+            .chunks(starts.len().div_ceil(workers))
+            .map(|chunk| {
+                let crash_all = &crash_all;
+                scope.spawn(move || {
+                    let mut found = BTreeSet::new();
+                    for bytes in chunk {
+                        crash_all(
+                            &SimDevice::from_image(SMALL, (*bytes).clone()),
+                            2,
+                            &mut found,
+                        );
+                    }
+                    found
+                })
+            })
+            .collect();
+        for handle in handles {
+            match handle.join() {
+                Ok(found) => level2.extend(found),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+    });
+
+    let mut level3 = BTreeSet::new();
+    let fresh: Vec<&Vec<u8>> = level2.difference(&level1).collect();
+    let stride = (fresh.len() / LEVEL_3_SAMPLE).max(1);
+    assert!(fresh.len() > 1000, "only {} new images", fresh.len());
+    for bytes in fresh.iter().step_by(stride) {
+        crash_all(
+            &SimDevice::from_image(SMALL, (*bytes).clone()),
+            3,
+            &mut level3,
+        );
     }
 }
 

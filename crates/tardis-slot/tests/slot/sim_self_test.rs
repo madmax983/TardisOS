@@ -50,6 +50,16 @@ fn crash_applies_each_fate() {
     let torn = sector0(Fate::TornSuffix(100));
     assert_eq!(torn[..100], OLD[..100]);
     assert_eq!(torn[100..], NEW[100..]);
+
+    let torn = sector0(Fate::TornWindow(8, 16));
+    assert_eq!(torn[..8], OLD[..8]);
+    assert_eq!(torn[8..16], NEW[8..16]);
+    assert_eq!(torn[16..], OLD[16..]);
+    assert_eq!(sector0(Fate::TornWindow(600, 9)), OLD, "an empty window");
+
+    let mixed = sector0(Fate::Scattered(5));
+    assert!(mixed.iter().all(|b| *b == OLD[0] || *b == NEW[0]));
+    assert!(mixed.contains(&OLD[0]) && mixed.contains(&NEW[0]));
 }
 
 #[test]

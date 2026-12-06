@@ -1,8 +1,11 @@
 //! The executable types of the public API and their views into the abstract model.
 //!
-//! Raw integers do not cross function boundaries: epochs, sector addresses, slot names
-//! and cell ids each have their own type.
+//! Epochs, sector addresses, slot names and cell ids each have their own type, so one
+//! cannot be passed for another. Counts of sectors and of bytes (`Geometry`,
+//! `HeaderFields::payload_len`, `SlotError::TooLarge`) are plain `u64`s: they are sizes,
+//! not names of things, and the house rule lists only the four types above.
 use alloc::vec::Vec;
+use core::fmt;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -99,3 +102,14 @@ impl View for CheckpointImage {
 }
 
 } // verus!
+impl fmt::Display for Epoch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Display for Lba {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}

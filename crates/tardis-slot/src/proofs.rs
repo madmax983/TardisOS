@@ -9,6 +9,24 @@
 //! | `ack_implies_durable` | I4 |
 //!
 //! Lemma 6 (`encode_canonical`, I5) is in [`crate::codec`].
+//!
+//! # How these reach the executable code
+//!
+//! The lemmas here are about the abstract model only. [`crate::refine`] carries them
+//! to `commit_exec`:
+//!
+//! | Here | For `commit_exec`, in `refine` |
+//! |---|---|
+//! | `commit_step_recovers` (lemma 1 under the commit precondition), `recover_is_max` | `lemma_crash_safe_recovers`, `commit_exec_recovers_old_or_new`: I1 and I3 for every device state of a commit |
+//! | `epochs_monotone` | `recovered_epochs_never_decrease` |
+//! | `ack_implies_durable` | `acknowledged_commits_stay_durable` |
+//!
+//! `commit_step_safe`, `commit_step_safe_first` and `commit_trace_safe` are model-only:
+//! they state lemmas 1 and 3 in the words of the design document and are not called by
+//! the refinement. A whole executable commit with a crash anywhere is covered instead
+//! by the phase invariant of `refine` with lemma 7, which shows every device state of
+//! a commit to be one `commit_step` from the disk before it, and `commit_step_recovers`
+//! then gives what lemma 3 gives for a trace.
 use vstd::prelude::*;
 
 #[cfg(verus_only)]

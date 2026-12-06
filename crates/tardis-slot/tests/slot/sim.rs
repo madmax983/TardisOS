@@ -1,8 +1,8 @@
 //! A simulated block device for crash testing.
 //!
 //! Writes are buffered until a flush returns. A crash decides the fate of every
-//! buffered write independently: kept, dropped, torn at a byte offset, or replaced by
-//! garbage. That is the crash model of `tardis_slot::axioms`: only sectors with a
+//! buffered write independently: kept, dropped, torn at a byte offset, torn over a
+//! window of bytes, mixed byte by byte with the old contents, or replaced by garbage. That is the crash model of `tardis_slot::axioms`: only sectors with a
 //! write in flight can change, and each ends up old, new or damaged.
 
 use tardis_slot::{BlockDevice, DevError, Geometry, Lba, SlotId};
@@ -35,6 +35,10 @@ pub enum Fate {
     TornPrefix(usize),
     /// The first `n` bytes are the previous contents, the rest are new.
     TornSuffix(usize),
+    /// Bytes `from..to` are new, the rest are the previous contents.
+    TornWindow(usize, usize),
+    /// Every byte is independently new or previous, chosen by this seed.
+    Scattered(u64),
     /// The sector holds bytes unrelated to either, generated from this seed.
     Garbage(u64),
 }
@@ -238,6 +242,19 @@ impl SimDevice {
                 Fate::TornSuffix(n) => {
                     let n = n.min(SECTOR);
                     old[n..].copy_from_slice(&new[n..]);
+                }
+                Fate::TornWindow(from, to) => {
+                    let to = to.min(SECTOR);
+                    let from = from.min(to);
+                    old[from..to].copy_from_slice(&new[from..to]);
+                }
+                Fate::Scattered(seed) => {
+                    let choice = garbage(seed);
+                    for (i, byte) in old.iter_mut().enumerate() {
+                        if choice[i] & 1 == 1 {
+                            *byte = new[i];
+                        }
+                    }
                 }
                 Fate::Garbage(seed) => old.copy_from_slice(&garbage(seed)),
             }

@@ -73,3 +73,9 @@ nursery = { level = "warn", priority = -1 }
 # House rule: no `unwrap()` or `expect()` outside tests (see clippy.toml).
 unwrap_used = "warn"
 expect_used = "warn"
+
+# The host tests hash a few million sectors. BLAKE3's portable code is several times
+# slower without optimisation, so it is optimised in debug builds too. This changes no
+# behaviour and does not touch the crates under test.
+[profile.dev.package.blake3]
+opt-level = 3

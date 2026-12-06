@@ -14,7 +14,10 @@
 //!    postcondition of `BlockDevice::flush`, with its consequence for crashes proved
 //!    in `lemma_flush_is_durable`.
 //! 3. The checksum never accepts damaged bytes. Stated as the `axiom fn`
-//!    `axiom_checksum_rejects_damaged_header`.
+//!    `axiom_checksum_rejects_damaged_header` for what a crash leaves behind, and as
+//!    the last clause of `after_failed_write` for what reads return after a write that
+//!    reported an error. Both are limited to header sectors written under the
+//!    discipline `header_writes_clean`; see "The limits of assumption 3" below.
 //!
 //! Beyond those three, the proofs rest on the following and on nothing else:
 //!
@@ -22,12 +25,14 @@
 //!    computes a function of its input bytes.
 //! 5. The contract of the [`BlockDevice`](crate::device::BlockDevice) trait. An
 //!    implementation (the virtio-blk driver, the simulated device of the tests) is
-//!    not verified here and is trusted to behave as the contract says: `read_sector`
-//!    returns the current contents and changes nothing, `write_sector` changes one
-//!    sector and records the write as pending, also when it fails, and `flush` is
-//!    assumption 2. `commit_exec` additionally requires a device with no unflushed
-//!    writes, which its caller must ensure: boot, or the previous call returned
-//!    without a device error.
+//!    not verified here and is trusted to behave as the contract says: `geometry`
+//!    never changes, `read_sector` returns the current contents and changes nothing,
+//!    `write_sector` changes one sector and records the write as pending, also when it
+//!    fails, and `flush` is assumption 2. The caller of `recover_exec` and
+//!    `commit_exec` must hand over a device whose state is well formed
+//!    (`DevState::wf`), which holds at boot and is kept by every request. Nothing else
+//!    is asked of the caller: `commit_exec` flushes before its first write, so writes a
+//!    failed call left unflushed are not a precondition violation.
 //! 6. The Verus standard library `vstd`, as for any Verus proof. The executable code
 //!    calls these of its trusted items: `vstd::slice::slice_subrange` and
 //!    `vstd::slice::slice_to_vec` (`external_body` wrappers of `&s[i..j]` and of a
@@ -53,6 +58,51 @@
 //! crash relation satisfies them, and so does the intended one
 //! (`crate::witness::lemma_crash_axioms_have_a_model`).
 //!
+//! # The limits of assumption 3
+//!
+//! A torn write leaves a mixture of the bytes the sector held and the bytes being
+//! written. "The checksum never accepts damaged bytes" is honest only where such a
+//! mixture can pass the header checks by nothing but a hash accident. That is not so
+//! in general. If a header is written over the damaged remnant of another header, or
+//! over a different valid header, a second tear can put the missing bytes of the first
+//! header back, and the result is an intact header that was never completely written
+//! by any single write. No hash collision is involved. (This was a defect of an
+//! earlier version of the protocol; `tests/slot/regress.rs` reproduces it.)
+//!
+//! Assumption 3 is therefore made only for a header sector written under this
+//! discipline (`header_writes_clean`):
+//!
+//! - what is written to it is a sector of zeros or a sector that passes the header
+//!   checks, and
+//! - a header is written only over a sector that durably holds zeros; a sector that
+//!   holds anything else is written with zeros only.
+//!
+//! Under the discipline the mixtures are these, and the assumption says they pass the
+//! header checks only when they are one of their ingredients:
+//!
+//! - *Zeros and a header.* The mixture is the header with some bytes zeroed. Unless it
+//!   is the whole header, its 32-byte hash field or its 56 hashed bytes differ from the
+//!   header's in bytes that became zero, and it passes only if the hash of the changed
+//!   fields happens to equal the changed hash field: a hash accident, of probability
+//!   about 2^-168 over all ways to zero bytes.
+//! - *Any contents and zeros.* The mixture is the old sector with some bytes zeroed. If
+//!   the old sector is a header, this is the previous case. If the old sector is the
+//!   remnant of a torn header write, it is that header with some bytes zeroed, and
+//!   zeroing more bytes cannot restore it. This is the one place where the assumption
+//!   depends on what the sector held before: it excludes a sector that fails the
+//!   header checks only in bytes that zeroing would repair, for example an intact
+//!   header followed by non-zero reserved bytes. `commit_exec` never produces such a
+//!   sector, because it follows the discipline from the first write on. A device that
+//!   held foreign data before must have its two header sectors zeroed when its image
+//!   is built, or hold data unrelated to this format.
+//!
+//! The assumption is also limited to header sectors, which only this crate writes:
+//! payload sectors hold task data, which could be chosen to look like a header, and
+//! nothing is assumed about them. In particular nothing says a payload hash identifies
+//! its payload. The proofs do not need that: a new payload is flushed before its header
+//! is written, and until then the target's header is zeros or one that recovery does
+//! not prefer.
+//!
 //! # What "being written" means
 //!
 //! The ghost state of a device, `DevState`, records the contents as of the last
@@ -63,7 +113,7 @@
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use crate::codec::{decode_header, SECTOR_SIZE};
+use crate::codec::{decode_header, zeros, SECTOR_SIZE};
 
 verus! {
 
@@ -146,9 +196,48 @@ impl DevState {
         exists|k: int| 0 <= k < self.pending.len() && #[trigger] self.pending[k] == (lba, data)
     }
 
+    /// The header-write discipline for sector `lba`, under which trusted assumption 3
+    /// is made (see the module documentation): every write pending to the sector is a
+    /// sector of zeros or passes the header checks, and unless the sector durably
+    /// holds zeros, every write pending to it is a sector of zeros.
+    pub open spec fn header_writes_clean(self, lba: nat) -> bool {
+        &&& forall|k: int|
+            0 <= k < self.pending.len() && (#[trigger] self.pending[k]).0 == lba
+                ==> self.pending[k].1 == zeros(SECTOR_SIZE as nat) || decode_header(
+                self.pending[k].1,
+            ) is Some
+        &&& (sector(self.persisted, lba) == zeros(SECTOR_SIZE as nat) || forall|k: int|
+            0 <= k < self.pending.len() && (#[trigger] self.pending[k]).0 == lba
+                ==> self.pending[k].1 == zeros(SECTOR_SIZE as nat))
+    }
+
+    /// Whether sector `lba` of the image `bytes` is intact if it is a header: when it
+    /// passes the header checks, it is exactly the sector's persisted contents or
+    /// exactly the data of a write pending to it.
+    pub open spec fn intact_header(self, bytes: Seq<u8>, lba: nat) -> bool {
+        decode_header(sector(bytes, lba)) is Some ==> sector(bytes, lba) == sector(
+            self.persisted,
+            lba,
+        ) || self.written(lba, sector(bytes, lba))
+    }
+
+    /// Whether what reads return for the header sector `lba` is intact, as far as the
+    /// header-write discipline was followed for it.
+    ///
+    /// Opaque only to keep its quantifiers out of proofs that do not need them.
+    #[verifier::opaque]
+    pub open spec fn reads_intact(self, lba: nat) -> bool {
+        self.header_writes_clean(lba) ==> self.intact_header(self.current, lba)
+    }
+
     /// Well-formedness: the geometry is sane and fits a `u64` byte offset, both images
-    /// have the device's size, pending writes are whole sectors inside the device, and
-    /// sectors that are not in flight read as persisted.
+    /// have the device's size, pending writes are whole sectors inside the device,
+    /// sectors that are not in flight read as persisted, and the two header sectors
+    /// read intact.
+    ///
+    /// The last part holds trivially on a quiescent device and after a write that
+    /// succeeded (reads return what was written). After a write that failed it is the
+    /// last clause of `after_failed_write`.
     pub open spec fn wf(self) -> bool {
         &&& self.slot_sectors >= 1
         &&& self.sectors() * SECTOR_SIZE <= u64::MAX
@@ -160,6 +249,8 @@ impl DevState {
         &&& forall|lba: nat|
             lba < self.sectors() && !self.in_flight(lba) ==> #[trigger] sector(self.current, lba)
                 == sector(self.persisted, lba)
+        &&& self.reads_intact(0)
+        &&& self.reads_intact(self.slot_sectors)
     }
 }
 
@@ -175,7 +266,15 @@ pub open spec fn after_write(s: DevState, lba: nat, data: Seq<u8>) -> DevState {
 
 /// The states possible after a write of `data` to sector `lba` returned an error: the
 /// write may or may not have landed, in whole or in part, so the sector is in flight
-/// and its current contents are unknown. Nothing else changed.
+/// and its current contents are a mixture of what it held and `data`. Nothing else
+/// changed.
+///
+/// **Trusted assumption 3, for a failed write.** The last clause says of the mixture
+/// what `axiom_checksum_rejects_damaged_header` says of a crash: on a header sector
+/// written under the discipline `header_writes_clean`, it passes the header checks
+/// only if it is the persisted sector or one of the pending writes, this one included.
+/// It is part of the device contract and not an `axiom fn`, because an axiom about a
+/// predicate that is defined here could contradict the definition.
 pub open spec fn after_failed_write(s: DevState, t: DevState, lba: nat, data: Seq<u8>) -> bool {
     &&& t.slot_sectors == s.slot_sectors
     &&& t.persisted == s.persisted
@@ -186,6 +285,7 @@ pub open spec fn after_failed_write(s: DevState, t: DevState, lba: nat, data: Se
             s.current,
             other,
         )
+    &&& (lba == 0 || lba == s.slot_sectors) ==> t.reads_intact(lba)
 }
 
 /// **Trusted assumption 2: a write is durable once a flush after it returns.**
@@ -237,21 +337,20 @@ pub axiom fn axiom_crash_spares_unwritten_sectors(s: DevState, c: Seq<u8>, lba: 
 /// every header check, then it is not a damaged sector: it holds exactly its contents
 /// as of the last flush, or exactly the data of one of the writes pending to it.
 ///
-/// This is an idealisation. A torn header write mixes bytes of the old and the new
-/// header, and the mixture passes the checks only if its 32-byte hash field happens to
-/// be the BLAKE3 hash of its 56 field bytes. For that to happen by accident has
-/// probability about 2^-256, which is why the design uses a 256-bit hash and not a
-/// CRC. The assumption is deliberately limited to header sectors, which only this
-/// crate writes and only with headers it built: payload sectors hold task data, which
-/// could be chosen to look like a header, and nothing is assumed about them. In
-/// particular nothing here says a payload hash identifies its payload. The proofs do
-/// not need that: a new payload is flushed before its header is written, and a stale
-/// header can only yield a checkpoint recovery does not choose.
+/// This is an idealisation, and it is assumed only when the writes pending to the
+/// sector follow the discipline `header_writes_clean`: zeros or headers only, and a
+/// header only over durable zeros. Then a torn write leaves a header with some bytes
+/// zeroed, which passes the checks only by a hash accident. That is why the design
+/// uses a 256-bit hash and not a CRC. Without the discipline the statement would be
+/// false for ordinary tears. The module documentation, "The limits of assumption 3",
+/// has the argument and the one case in which it depends on the earlier contents of
+/// the sector.
 pub axiom fn axiom_checksum_rejects_damaged_header(s: DevState, c: Seq<u8>, lba: nat)
     requires
         s.wf(),
         crash_possible(s, c),
         lba == 0 || lba == s.slot_sectors,
+        s.header_writes_clean(lba),
         decode_header(sector(c, lba)) is Some,
     ensures
         sector(c, lba) == sector(s.persisted, lba) || s.written(lba, sector(c, lba)),
@@ -341,6 +440,54 @@ pub proof fn lemma_after_write_wf(s: DevState, lba: nat, data: Seq<u8>)
             assert(t.pending[k] == s.pending[k]);
         }
     }
+    lemma_write_keeps_reads_intact(s, t, lba, data, 0);
+    lemma_write_keeps_reads_intact(s, t, lba, data, s.slot_sectors);
+}
+
+/// One more pending write to sector `lba` keeps the header sector `h` reading intact:
+/// if `h` is the written sector, because reads return the data written (or, for a
+/// failed write, by the last clause of `after_failed_write`); otherwise because
+/// nothing about `h` changed.
+proof fn lemma_write_keeps_reads_intact(s: DevState, t: DevState, lba: nat, data: Seq<u8>, h: nat)
+    requires
+        s.wf(),
+        lba < s.sectors(),
+        h == 0 || h == s.slot_sectors,
+        t.slot_sectors == s.slot_sectors,
+        t.persisted == s.persisted,
+        t.pending == s.pending.push((lba, data)),
+        h != lba ==> sector(t.current, h) == sector(s.current, h),
+        h == lba ==> sector(t.current, h) == data || t.reads_intact(h),
+    ensures
+        t.reads_intact(h),
+{
+    reveal(DevState::reads_intact);
+    let last = s.pending.len() as int;
+    assert(t.pending[last] == (lba, data));
+    if h != lba && t.header_writes_clean(h) {
+        assert forall|k: int|
+            0 <= k < s.pending.len() && (#[trigger] s.pending[k]).0 == h implies s.pending[k]
+            == t.pending[k] by {}
+        assert(s.header_writes_clean(h)) by {
+            assert forall|k: int|
+                0 <= k < s.pending.len() && (#[trigger] s.pending[k]).0 == h implies (s.pending[k].1
+                == zeros(SECTOR_SIZE as nat) || decode_header(s.pending[k].1) is Some) by {
+                assert(t.pending[k].0 == h);
+            }
+            if sector(s.persisted, h) != zeros(SECTOR_SIZE as nat) {
+                assert forall|k: int|
+                    0 <= k < s.pending.len() && (#[trigger] s.pending[k]).0
+                        == h implies s.pending[k].1 == zeros(SECTOR_SIZE as nat) by {
+                    assert(t.pending[k].0 == h);
+                }
+            }
+        }
+        let x = sector(s.current, h);
+        if decode_header(x) is Some && x != sector(s.persisted, h) {
+            let k = choose|k: int| 0 <= k < s.pending.len() && #[trigger] s.pending[k] == (h, x);
+            assert(t.pending[k] == (h, x));
+        }
+    }
 }
 
 /// A failed write keeps the device state well formed.
@@ -378,13 +525,16 @@ pub proof fn lemma_after_failed_write_wf(s: DevState, t: DevState, lba: nat, dat
             assert(t.pending[k] == s.pending[k]);
         }
     }
+    lemma_write_keeps_reads_intact(s, t, lba, data, 0);
+    lemma_write_keeps_reads_intact(s, t, lba, data, s.slot_sectors);
 }
 
 /// Everything the proofs use about what a device can be found to hold: exactly the
 /// conclusions of the two crash axioms and nothing more.
 ///
 /// Every crash outcome satisfies it (`lemma_crash_obeys_model`), and so do the
-/// persisted contents themselves. `crate::witness` uses it as the candidate meaning of
+/// persisted contents themselves and the contents reads return
+/// (`lemma_reads_obey_model`). `crate::witness` uses it as the candidate meaning of
 /// the uninterpreted crash relation to show that the axioms are consistent.
 pub open spec fn crash_model(s: DevState, c: Seq<u8>) -> bool {
     &&& c.len() == s.persisted.len()
@@ -393,9 +543,8 @@ pub open spec fn crash_model(s: DevState, c: Seq<u8>) -> bool {
             s.persisted,
             lba,
         )
-    &&& forall|lba: nat|
-        (lba == 0 || lba == s.slot_sectors) && decode_header(#[trigger] sector(c, lba)) is Some
-            ==> sector(c, lba) == sector(s.persisted, lba) || s.written(lba, sector(c, lba))
+    &&& s.header_writes_clean(0) ==> s.intact_header(c, 0)
+    &&& s.header_writes_clean(s.slot_sectors) ==> s.intact_header(c, s.slot_sectors)
 }
 
 /// Every crash outcome obeys `crash_model`: the two crash axioms, for all sectors at
@@ -411,15 +560,24 @@ pub proof fn lemma_crash_obeys_model(s: DevState, c: Seq<u8>)
         == sector(s.persisted, lba) by {
         axiom_crash_spares_unwritten_sectors(s, c, lba);
     }
-    assert forall|lba: nat|
-        (lba == 0 || lba == s.slot_sectors) && decode_header(
-            #[trigger] sector(c, lba),
-        ) is Some implies sector(c, lba) == sector(s.persisted, lba) || s.written(
-        lba,
-        sector(c, lba),
-    ) by {
-        axiom_checksum_rejects_damaged_header(s, c, lba);
+    if s.header_writes_clean(0) && decode_header(sector(c, 0)) is Some {
+        axiom_checksum_rejects_damaged_header(s, c, 0);
     }
+    if s.header_writes_clean(s.slot_sectors) && decode_header(sector(c, s.slot_sectors)) is Some {
+        axiom_checksum_rejects_damaged_header(s, c, s.slot_sectors);
+    }
+}
+
+/// What reads return obeys `crash_model` too: reading the device back without a crash
+/// finds nothing a crash could not have left. This is what extends the guarantees of a
+/// commit to a caller that carries on after a device error without rebooting.
+pub proof fn lemma_reads_obey_model(s: DevState)
+    requires
+        s.wf(),
+    ensures
+        crash_model(s, s.current),
+{
+    reveal(DevState::reads_intact);
 }
 
 /// A successful flush keeps the device state well formed and leaves it quiescent.
@@ -430,6 +588,18 @@ pub proof fn lemma_after_flush_wf(s: DevState)
         after_flush(s).wf(),
         after_flush(s).pending.len() == 0,
 {
+    reveal(DevState::reads_intact);
+}
+
+/// A quiescent device whose images agree is well formed as far as its header sectors
+/// go: they read as persisted.
+pub proof fn lemma_quiescent_reads_intact(s: DevState, lba: nat)
+    requires
+        s.current == s.persisted,
+    ensures
+        s.reads_intact(lba),
+{
+    reveal(DevState::reads_intact);
 }
 
 /// With no write pending, a crash leaves the device exactly as persisted.
@@ -463,6 +633,7 @@ pub proof fn lemma_flush_is_durable(s: DevState, c: Seq<u8>)
         after_flush(s).wf(),
         c == s.current,
 {
+    lemma_after_flush_wf(s);
     lemma_quiescent_crash_is_identity(after_flush(s), c);
 }
 

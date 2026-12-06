@@ -41,18 +41,44 @@ sequenceDiagram
     participant D as Block device
     Note over T,K: N machine steps have elapsed
     K->>T: stop, save register context
+    K->>D: read both slots
     K->>K: target = the slot recovery would not choose
-    K->>D: write payload sectors of target
-    Note right of D: crash here, target invalid, recovery returns good
     K->>D: flush
     D-->>K: done
-    K->>D: write header sector of target (commit point)
+    Note right of D: what was read is durable now,<br/>also after an earlier commit that failed
+    opt target invalid, but its header passes the header checks
+        K->>D: write zeros over the header sector of target
+        K->>D: flush
+        D-->>K: done
+    end
+    K->>D: write zeros over the header sector of target (unless it is zeros)
+    K->>D: write payload sectors of target
+    Note right of D: crash here, target invalid or stale, recovery returns good
+    K->>D: flush
+    D-->>K: done
+    K->>D: write header sector of target, over zeros (commit point)
     Note right of D: crash here, target is torn or complete,<br/>recovery returns good or next, never a blend
     K->>D: flush
     D-->>K: done
     K->>K: acknowledge, print COMMIT epoch counter
     K->>T: re-arm the trigger, resume
 ```
+
+The design document lists five steps: payload, flush, header, flush, acknowledge. The
+implementation adds three requests, each for a defect found while proving or reviewing
+the protocol.
+
+| Added request | Why |
+|---|---|
+| Flush before the first write | The commit plans from what the device reads back. After a commit that failed with a device error, that can include writes a crash would still take away; a plan made on them picked the only durable checkpoint as the target and a crash then lost it. The flush makes what was read durable or stops the commit. The caller no longer has to reboot after a device error. |
+| Zeros over the target's header sector, flushed with the payload | A torn header write leaves part of a header. A second header written over that remnant and torn again could put the missing bytes back: the header of the first, abandoned commit reappeared intact, and its checkpoint was recovered whenever its payload was a prefix of the new one. No hash collision is involved. A header is therefore written only over a sector that durably holds zeros, where a tear can only yield that header with bytes missing. The hash assumption of the proof is stated for exactly this discipline. |
+| Zeros over the header and a flush of its own, when an invalid target still has a header that passes the header checks | Such a header (outside damage to a payload leaves one) can carry any epoch and could validate against payload bytes a crash leaves behind. It must be gone durably before the payload under it is written. |
+
+A commit is thus three flushes, the payload sectors and two writes of the header sector.
+The first flush finds nothing to do on a device whose last commit succeeded.
+
+`commit_exec` accepts any epoch later than the recovered one. The kernel advances the
+epoch by one per commit; the library does not enforce it, and `u64::MAX` is terminal.
 
 Across commits the two slots swap roles. Each state names what recovery returns.
 
@@ -325,9 +351,11 @@ crate that contained a spec function, a proof, a loop and an external-body call 
   `focus` while iterating and `verify` in CI.
 - `rust-toolchain.toml` does not disturb `cargo verus`.
 - Clippy sees the erased executable code inside `verus!` and reports on it as usual.
-- `rustfmt` does not format the body of a non-empty `verus!` block. `cargo verus fmt` does,
-  through `verusfmt` (installed with `cargo install verusfmt`). The two disagree only about
-  an empty `verus! {}` block.
+- `rustfmt` does not format the body of a non-empty `verus!` block. `verusfmt` does
+  (installed with `cargo install verusfmt`). Run it on the crate's sources by path,
+  `verusfmt crates/tardis-slot/src/*.rs`, then `cargo fmt --all`. Do not run
+  `cargo verus fmt` without paths: it also rewrites `tests/`, `benches/` and `fuzz/` in a
+  style `cargo fmt --check` rejects.
 
 ## Workspace arrangement
 
@@ -350,6 +378,10 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 ```
 
+CI is `.github/workflows/ci.yml`: fmt, clippy, Verus (`scripts/verify.sh`), tests, the
+`no_std` build, coverage with the 85% floor, and fmt, clippy and a build of the fuzz
+crate, which is its own workspace. See [Not verified](#not-verified) for its status.
+
 ## Not verified
 
 - Booting a kernel through Limine under these QEMU flags.
@@ -358,5 +390,8 @@ cargo clippy --all-targets -- -D warnings
   which is what the harness does.
 - Determinism across two hosts. The design doc requires that test; the facts above only
   explain why it should pass.
-- `cargo fuzz`, `cargo llvm-cov` and iai-callgrind are installed (0.13.2, 0.9.4 and runner
-  0.16.2). None was run against the workspace in this stage.
+- The CI workflow has never run. It was written in a container without access to GitHub.
+  Its step that builds Verus from source at the pinned commit is the one most likely to
+  need a fix on the first run. Every command it runs was run by hand in that container.
+- The decoder fuzz targets have run for seconds at a time, not for the hour the
+  definition of done asks for.

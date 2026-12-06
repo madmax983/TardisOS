@@ -123,8 +123,9 @@ fn equal_commit_sequences_give_byte_identical_devices() {
 
 // ---- protocol ----
 
-/// Payload, flush, header, flush: the header is the last write, it is written only
-/// once the payload is durable, and nothing is acknowledged before the final flush.
+/// Flush, payload, flush, header, flush: the header is the last write, it is written
+/// only once the payload is durable, and nothing is acknowledged before the final
+/// flush.
 #[test]
 fn commit_follows_the_protocol_order() {
     let mut dev = device_with(SLOT_SECTORS, &[patterned(1), patterned(2)]);
@@ -138,6 +139,11 @@ fn commit_follows_the_protocol_order() {
     assert_eq!(dev.out_of_range_requests(), 0);
 
     let header_lba = dev.slot_start(SlotId::A);
+    assert_eq!(
+        dev.ops().iter().find(|op| !matches!(op, Op::Read(_))),
+        Some(&Op::Flush),
+        "a commit flushes before its first write"
+    );
     let mutations: Vec<Op> = dev
         .ops()
         .iter()
@@ -166,6 +172,41 @@ fn commit_follows_the_protocol_order() {
     assert!(payload_lbas.contains(&(header_lba + 1)));
     assert!(payload_lbas.contains(&(header_lba + 2)));
     assert_eq!(oracle::decode(dev.slot_image(SlotId::A)), Some(next));
+}
+
+/// The exact requests of a commit, by what the target's header sector holds: zeros (a
+/// blank device), a stale checkpoint (the usual case), or a header that passes the
+/// header checks over a damaged payload. A new header is only ever written over a
+/// header sector that durably holds zeros.
+#[test]
+fn the_header_sector_is_zeroed_before_a_new_header_is_written() {
+    let mutations = |dev: &SimDevice| -> Vec<Op> {
+        dev.ops()
+            .iter()
+            .copied()
+            .filter(|op| !matches!(op, Op::Read(_)))
+            .collect()
+    };
+    let (w, f) = (Op::Write, Op::Flush);
+
+    let mut blank = SimDevice::blank(SLOT_SECTORS);
+    assert_eq!(commit_exec(&mut blank, &patterned(1)), Ok(()));
+    assert_eq!(mutations(&blank), [f, w(1), w(2), f, w(0), f]);
+
+    let mut stale = device_with(SLOT_SECTORS, &[patterned(1), patterned(2)]);
+    assert_eq!(commit_exec(&mut stale, &patterned(3)), Ok(()));
+    assert_eq!(mutations(&stale), [f, w(0), w(1), w(2), f, w(0), f]);
+
+    let mut leftover = device_with(SLOT_SECTORS, &[patterned(1), patterned(2), patterned(3)]);
+    leftover.flip_bit(SECTOR + 30, 2);
+    assert_eq!(recovered(&mut leftover), Some((SlotId::B, patterned(2))));
+    leftover.clear_ops();
+    assert_eq!(commit_exec(&mut leftover, &patterned(4)), Ok(()));
+    assert_eq!(mutations(&leftover), [f, w(0), f, w(1), w(2), f, w(0), f]);
+    assert_eq!(
+        recovered(&mut leftover.reboot()),
+        Some((SlotId::A, patterned(4)))
+    );
 }
 
 #[test]
@@ -285,6 +326,8 @@ fn a_large_device_uses_its_whole_slot() {
     );
 }
 
+/// Epoch jumps are allowed, so `u64::MAX` is terminal: after it every commit is refused
+/// and the checkpoint stays recoverable.
 #[test]
 fn the_highest_epoch_can_be_committed_and_nothing_after_it() {
     let mut dev = device_with(SLOT_SECTORS, &[patterned(1)]);
@@ -298,7 +341,18 @@ fn the_highest_epoch_can_be_committed_and_nothing_after_it() {
             requested: Epoch(u64::MAX)
         })
     );
+    assert_eq!(
+        commit_exec(&mut dev, &patterned(5)),
+        Err(SlotError::EpochNotNewer {
+            recovered: Epoch(u64::MAX),
+            requested: Epoch(5)
+        })
+    );
     assert_eq!(dev.mutation_count(), 0);
+    assert_eq!(
+        recovered(&mut dev.reboot()),
+        Some((SlotId::B, patterned(u64::MAX)))
+    );
 }
 
 // ---- rejected requests ----

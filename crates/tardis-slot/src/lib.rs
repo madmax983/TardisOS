@@ -25,7 +25,7 @@
 //! | [`codec`] | The byte layout as specifications, and lemma 6: invariant I5 |
 //! | [`axioms`] | Everything trusted: the hash binding and the crash model of the device |
 //! | [`device`] | The [`BlockDevice`] trait and its contract |
-//! | [`refine`] | Lemma 7: the device refines the abstract model; the link to lemma 5 |
+//! | [`refine`] | Lemma 7: the device refines the abstract model; I1, I3, lemma 4 and lemma 5 for `commit_exec` |
 //! | [`image`] | [`encode_checkpoint`] and [`decode_slot`], verified against [`codec`] |
 //! | [`slot`] | [`recover_exec`] and [`commit_exec`], verified against [`refine`] |
 //! | [`types`], [`error`] | The executable types and errors of the public API |
@@ -59,22 +59,44 @@
 //! **`recover_exec`** reads both slots and never writes. `Ok(Some((slot, image)))` is
 //! the valid slot with the higher epoch (slot A on a tie) and its checkpoint.
 //! `Ok(None)` means neither slot holds a valid checkpoint: the caller must report it
-//! and start from epoch 0. `Err(SlotError::Device(_))` means a read failed.
+//! and start from epoch 0. `Err(SlotError::Device(_))` means a read failed. The result
+//! describes what the device reads back, unflushed writes included.
 //!
-//! **`commit_exec`** makes `next` durable. Before writing anything it rejects an image
-//! that is not strictly ascending ([`SlotError::CellsNotAscending`]), has epoch 0
-//! ([`SlotError::ZeroEpoch`]), does not fit a slot ([`SlotError::TooLarge`]), or whose
-//! epoch is not later than the recovered one ([`SlotError::EpochNotNewer`]). The target
-//! is the slot recovery would not choose, slot A when neither is valid. If the target
-//! is invalid but its header sector still passes the header checks, that header is
-//! first overwritten with zeros and flushed. Then the payload sectors are written (the
-//! last one zero-padded) and flushed, and the header sector is written and flushed.
-//! `Ok(())` is the acknowledgement: the target holds `next` durably. Whatever it
-//! returns and wherever a crash stops it, the other slot is never written, and the
-//! next `recover_exec` returns the pre-commit result or exactly `next`. After
-//! `Err(SlotError::Device(_))` the device must be treated as crashed: reboot and
-//! recover before committing again. [`commit_traced`] is the same function returning
-//! the ghost trace of device states its proof talks about.
+//! **`commit_exec`** makes `next` durable. Before writing or flushing anything it
+//! rejects an image that is not strictly ascending ([`SlotError::CellsNotAscending`]),
+//! has epoch 0 ([`SlotError::ZeroEpoch`]), does not fit a slot
+//! ([`SlotError::TooLarge`]), or whose epoch is not later than the recovered one
+//! ([`SlotError::EpochNotNewer`]). The target is the slot recovery would not choose,
+//! slot A when neither is valid. Then:
+//!
+//! 1. Flush, so that what was just read is durable, whatever an earlier call left
+//!    unflushed.
+//! 2. Only if the target is invalid but its header sector still passes the header
+//!    checks: overwrite that header with zeros and flush.
+//! 3. Overwrite the target's header sector with zeros, unless it holds zeros already,
+//!    and write the payload sectors (the last one zero-padded).
+//! 4. Flush.
+//! 5. Write the header sector, over zeros. This is the commit point.
+//! 6. Flush.
+//!
+//! `Ok(())` is the acknowledgement: the target holds `next` durably. Whatever the call
+//! returns and wherever a crash stops it, the other slot is never written, and the next
+//! `recover_exec`, after a reboot or without one, returns what it would have returned
+//! after step 1 or exactly `next`. On a device with nothing unflushed, which is the
+//! case at boot and after every call that returned without a device error, step 1
+//! changes nothing and that is the pre-commit result.
+//!
+//! After `Err(SlotError::Device(_))` the commit is not acknowledged and writes may be
+//! left unflushed. The caller may reboot and recover, or carry on and commit again:
+//! step 1 of the next commit makes the leftovers durable before anything is planned on
+//! them, or fails. No acknowledged checkpoint is lost either way.
+//!
+//! Any later epoch is accepted, not only the next one, so `u64::MAX` is terminal.
+//! [`commit_traced`] is the same function returning the ghost trace of device states
+//! its proof talks about.
+//!
+//! Both functions return [`SlotError::BadGeometry`] for a device that reports a slot
+//! size of 0 or more than `u64::MAX / 1024` sectors.
 //!
 //! A slot occupies `Geometry::slot_sectors` sectors: slot A starts at LBA 0 and slot B
 //! at LBA `slot_sectors`. In a slot, the header is the first sector and the payload

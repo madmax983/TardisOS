@@ -1,7 +1,7 @@
 //! Error types of the public API.
 use vstd::prelude::*;
 
-use crate::types::{Epoch, Lba};
+use crate::types::{Epoch, Geometry, Lba};
 
 verus! {
 
@@ -10,7 +10,7 @@ verus! {
 #[verifier::external_derive]
 pub enum DevError {
     /// The sector address is outside the device.
-    #[error("sector {0:?} is outside the device")]
+    #[error("sector {0} is outside the device")]
     OutOfRange(Lba),
     /// The device reported an I/O failure.
     #[error("the block device reported an I/O failure")]
@@ -67,13 +67,17 @@ pub enum SlotError {
     #[error("epoch 0 cannot be committed")]
     ZeroEpoch,
     /// The epoch to commit is not later than the epoch recovery returns.
-    #[error("epoch {requested:?} is not later than the recovered epoch {recovered:?}")]
+    #[error("epoch {requested} is not later than the recovered epoch {recovered}")]
     EpochNotNewer {
         /// The epoch recovery returns now, `Epoch(0)` when there is no checkpoint.
         recovered: Epoch,
         /// The epoch the caller asked to commit.
         requested: Epoch,
     },
+    /// The device reports a geometry this crate cannot address: no sector per slot, or
+    /// so many that the byte offsets of the two slots do not fit a `u64`.
+    #[error("the device reports {} sectors per slot, which cannot be addressed", .0.slot_sectors)]
+    BadGeometry(Geometry),
     /// The encoded checkpoint does not fit a slot.
     #[error("checkpoint needs {needed} bytes but a slot holds {available}")]
     TooLarge {

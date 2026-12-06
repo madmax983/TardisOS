@@ -262,6 +262,10 @@ The harness reads the kernel's serial output. The kernel prints `TICK <counter>`
 | Slot codec model test | Property (proptest, host) | Drive the verified slot crate against a simulated device that tears writes at arbitrary byte offsets. Results match a plain-Rust oracle of `recover`. |
 | Decoder fuzz | Fuzz (cargo-fuzz, host) | Arbitrary bytes never panic the decoder and never decode as valid with a failing hash. |
 | Determinism | Property | Two runs from the same image with the same N produce byte-identical slots at epoch k. |
+| Abandoned header reassembled | Regression (host) | Two commits in a row are cut in their header write, with every pair of tears. Recovery never returns the checkpoint of the first, abandoned commit. Found in review: a second header torn over the remnant of the first could complete it. |
+| Multi-crash enumeration | Regression (host) | Every crash of a commit, started from every device image that an earlier crashed commit leaves, three levels deep, recovers the pre-commit checkpoint or the new one. |
+| Retry without a reboot | Regression (host) | After a commit fails with a device error, a second commit without a reboot, cut anywhere, never loses the acknowledged checkpoint. Found in review: the retry planned on unflushed writes. |
+| Geometry that does not fit | Regression (host) | A device reporting 0 sectors per slot, or so many that byte offsets overflow, is refused by recovery and commit with an error, without arithmetic overflow. |
 
 The kill-anywhere tests run QEMU with a write-through disk cache, so a completed flush in the guest is on the host image when the process dies.
 

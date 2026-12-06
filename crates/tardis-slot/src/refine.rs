@@ -10,8 +10,8 @@
 //! | Phase | Persisted | Pending |
 //! |---|---|---|
 //! | `phase_clear` | as before the commit | a zero sector for the target's header |
-//! | `phase_payload` | target header harmless | writes to the target's payload sectors |
-//! | `phase_header` | target header harmless, new payload in place | the new header |
+//! | `phase_payload` | target header harmless | payload sectors of the target, and a zero sector for its header |
+//! | `phase_header` | target header zeros, new payload in place | the new header |
 //! | `phase_done` | target decodes to the new checkpoint | nothing |
 //!
 //! In every phase the other slot is as persisted before the commit and nothing is
@@ -20,18 +20,40 @@
 //! A header sector is *harmless* when it does not pass the header checks, or carries an
 //! epoch that recovery does not prefer over the other slot. While the target's header
 //! is harmless, no payload a crash leaves behind can make recovery choose the target.
-//! The clear phase exists for one case: the target is invalid but its header sector
-//! still passes the header checks (what a crash between two commits, or outside
-//! damage, can leave). Such a header may carry any epoch, so it is overwritten with
-//! zeros and flushed before the payload is touched.
+//!
+//! # Why the header is zeroed first
+//!
+//! A new header is written only over a header sector that durably holds zeros. So the
+//! commit first writes zeros over whatever the target's header sector holds, in the
+//! same flush as the payload, and writes the new header after that flush. This is the
+//! discipline under which the hash assumption is made (`header_writes_clean` in
+//! [`crate::axioms`]). Without it, a torn header write over the remnant of an earlier
+//! torn header write can reassemble the earlier header, and the checkpoint of a commit
+//! that was abandoned would be recovered.
+//!
+//! The clear phase, with a flush of its own, exists for one case: the target is
+//! invalid but its header sector still passes the header checks (what outside damage
+//! to a payload leaves). Such a header may carry any epoch and is not harmless, so it
+//! must be gone durably before the payload under it is touched.
 //!
 //! # Lemma 7
 //!
 //! `bytes_refine_slots`: in any of the four phases, whatever bytes a crash leaves
 //! behind under the crash model decode to a disk that is one `commit_step` from the
-//! disk before the commit. The hash assumption (trusted assumption 3) is used exactly
-//! twice, both times for the target's header sector: while the clearing write is
-//! pending and while the new header is pending.
+//! disk before the commit. The hash assumption (trusted assumption 3) is used for the
+//! target's header sector only: while a zero sector is pending to it, and while the new
+//! header is pending to it.
+//!
+//! The same holds for the bytes the device reads back without a crash
+//! (`lemma_model_refines_slots` with `lemma_reads_obey_model`), which is what covers a
+//! caller that carries on after a device error.
+//!
+//! # From the model to `commit_exec`
+//!
+//! `commit_post` is the contract of `commit_exec`. The corollaries at the end of this
+//! file state the design's invariants for it: `commit_exec_recovers_old_or_new` (I1
+//! and I3), `recovered_epochs_never_decrease` (lemma 4) and
+//! `acknowledged_commits_stay_durable` (lemma 5, I4).
 use vstd::prelude::*;
 
 use crate::axioms::DevState;
@@ -39,21 +61,22 @@ use crate::axioms::DevState;
 use crate::axioms::{
     after_failed_write, after_flush, after_write, crash_model, crash_possible,
     lemma_after_flush_wf, lemma_after_write_wf, lemma_crash_obeys_model,
-    lemma_images_equal_by_sector, lemma_with_sector, sector,
+    lemma_images_equal_by_sector, lemma_reads_obey_model, lemma_with_sector, sector,
 };
 #[cfg(verus_only)]
 use crate::codec::{
-    decode, decode_checkpoint, decode_header, encode, encode_canonical, fits, magic, slot_bytes,
-    slot_of, zeros,
+    decode, decode_checkpoint, decode_header, encode, encode_canonical, encode_header,
+    encode_store, fits, lemma_decode_encode_header, magic, representable, slot_bytes, slot_of,
+    zeros,
 };
 use crate::model::Checkpoint;
 #[cfg(verus_only)]
 use crate::model::{
-    commit_pre, commit_step, epoch_of, get, latest, other, recover, run_history, run_step, Disk,
-    Run, Slot, Which,
+    attempt, commit_pre, commit_step, epoch_of, get, history, latest, other, recover, run_history,
+    run_step, Disk, Run, Slot, Which,
 };
 #[cfg(verus_only)]
-use crate::proofs::{ack_implies_durable, commit_step_recovers};
+use crate::proofs::{ack_implies_durable, commit_step_recovers, epochs_monotone, recover_is_max};
 
 verus! {
 
@@ -141,13 +164,14 @@ pub open spec fn phase_clear(s0: DevState, s: DevState, t: Which) -> bool {
         )
 }
 
-/// Writing the payload: the target's persisted header is harmless and is not being
-/// written.
+/// Writing the payload: the target's persisted header is harmless, and the only thing
+/// being written to it is a sector of zeros.
 pub open spec fn phase_payload(s0: DevState, s: DevState, t: Which) -> bool {
     &&& frame(s0, s, t)
     &&& header_harmless(sector(s.persisted, slot_base(s0.slot_sectors, t)), disk_of(s0), t)
     &&& forall|k: int|
-        0 <= k < s.pending.len() ==> (#[trigger] s.pending[k]).0 != slot_base(s0.slot_sectors, t)
+        0 <= k < s.pending.len() && (#[trigger] s.pending[k]).0 == slot_base(s0.slot_sectors, t)
+            ==> s.pending[k].1 == zeros(512)
 }
 
 /// Whether sectors 1 onwards of slot `t` in the image `img` hold the encoding `enc`.
@@ -160,10 +184,10 @@ pub open spec fn payload_in_place(img: Seq<u8>, ss: nat, t: Which, enc: Seq<u8>)
 }
 
 /// Writing the header: the new payload is persisted, the target's persisted header is
-/// harmless, and the only write that can be pending is the new header.
+/// a sector of zeros, and the only write that can be pending is the new header.
 pub open spec fn phase_header(s0: DevState, s: DevState, t: Which, next: Checkpoint) -> bool {
     &&& frame(s0, s, t)
-    &&& header_harmless(sector(s.persisted, slot_base(s0.slot_sectors, t)), disk_of(s0), t)
+    &&& sector(s.persisted, slot_base(s0.slot_sectors, t)) == zeros(512)
     &&& payload_in_place(s.persisted, s0.slot_sectors, t, encode(next))
     &&& forall|k: int|
         0 <= k < s.pending.len() ==> #[trigger] s.pending[k] == (
@@ -285,6 +309,19 @@ pub proof fn lemma_zero_sector_is_no_header()
     assert(magic()[0] == 0x54u8);
 }
 
+/// The first sector of the encoding of a representable checkpoint is its header
+/// sector, and it passes the header checks.
+pub proof fn lemma_header_chunk(next: Checkpoint)
+    requires
+        representable(next),
+    ensures
+        decode_header(chunk(encode(next), 0)) is Some,
+{
+    let payload = encode_store(next.store);
+    lemma_decode_encode_header(next.epoch as u64, payload);
+    assert(chunk(encode(next), 0) =~= encode_header(next.epoch as u64, payload));
+}
+
 /// A slot that decodes to a checkpoint has a header sector that decodes, with the
 /// checkpoint's epoch.
 pub proof fn lemma_valid_slot_has_header(bytes: Seq<u8>)
@@ -379,6 +416,8 @@ proof fn lemma_crash_in_clear(s0: DevState, s: DevState, c: Seq<u8>, t: Which, n
     lemma_get_decode(c, ss, t);
     lemma_get_decode(s0.persisted, ss, t);
     if decode_header(hs) is Some {
+        assert(s.header_writes_clean(tb));
+        assert(s.intact_header(c, tb));
         assert(hs == sector(s.persisted, tb) || s.written(tb, hs));
         if s.written(tb, hs) {
             let k = choose|k: int| 0 <= k < s.pending.len() && #[trigger] s.pending[k] == (tb, hs);
@@ -421,14 +460,22 @@ proof fn lemma_crash_in_payload(s0: DevState, s: DevState, c: Seq<u8>, t: Which,
     let d0 = disk_of(s0);
     let d = decode(c, ss);
     let tb = slot_base(ss, t);
+    let hs = sector(c, tb);
     lemma_crash_spares_other_slot(s0, s, c, t);
     lemma_slot_header(c, ss, t);
     lemma_get_decode(c, ss, t);
-    if s.in_flight(tb) {
-        let k = choose|k: int| 0 <= k < s.pending.len() && (#[trigger] s.pending[k]).0 == tb;
-        assert(s.pending[k].0 != tb);
+    if decode_header(hs) is Some {
+        // The header passes, so it is not the zero sector being written over it: it is
+        // the persisted header, which is harmless.
+        assert(s.header_writes_clean(tb));
+        assert(s.intact_header(c, tb));
+        if s.written(tb, hs) {
+            let k = choose|k: int| 0 <= k < s.pending.len() && #[trigger] s.pending[k] == (tb, hs);
+            assert(hs == zeros(512));
+            lemma_zero_sector_is_no_header();
+        }
+        assert(hs == sector(s.persisted, tb));
     }
-    assert(sector(c, tb) == sector(s.persisted, tb));
     lemma_harmless_target(d0, d, t, slot_bytes(c, ss, t));
 }
 
@@ -455,9 +502,12 @@ proof fn lemma_crash_in_header(s0: DevState, s: DevState, c: Seq<u8>, t: Which, 
     lemma_slot_header(c, ss, t);
     lemma_get_decode(c, ss, t);
     if decode_header(hs) is Some {
+        lemma_header_chunk(next);
+        assert(s.header_writes_clean(tb));
+        assert(s.intact_header(c, tb));
         assert(hs == sector(s.persisted, tb) || s.written(tb, hs));
         if hs == sector(s.persisted, tb) {
-            lemma_harmless_target(d0, d, t, slot);
+            lemma_zero_sector_is_no_header();
         } else {
             let k = choose|k: int| 0 <= k < s.pending.len() && #[trigger] s.pending[k] == (tb, hs);
             assert(hs == chunk(enc, 0));
@@ -538,10 +588,10 @@ pub proof fn bytes_refine_slots(s0: DevState, s: DevState, c: Seq<u8>, t: Which,
 // The contract of a commit
 // ---------------------------------------------------------------------------------------
 /// Whether the next reader of the device can find the bytes `c` when the device was
-/// left in state `s`: a crash left them, or nothing was pending and they are simply
-/// the persisted contents.
+/// left in state `s`: a crash left them, or there was no crash and they are what the
+/// device reads back.
 pub open spec fn observable(s: DevState, c: Seq<u8>) -> bool {
-    crash_possible(s, c) || (s.pending.len() == 0 && c == s.persisted)
+    crash_possible(s, c) || c == s.current
 }
 
 /// Whether the disk `d` is a legal outcome of a commit of `next` that started from the
@@ -587,7 +637,8 @@ pub open spec fn device_trace(trace: Seq<DevState>, first: DevState, last: DevSt
 /// The contract of `commit_exec`, relating the device state `s0` before the call to the
 /// state `s` when it returned, with `ok` saying whether it returned `Ok`.
 ///
-/// - Whatever is observable afterwards is a legal outcome of the commit.
+/// - Whatever is observable afterwards, after a crash or by reading the device back,
+///   is a legal outcome of the commit.
 /// - `Ok` is the acknowledgement: nothing is pending, the device persists `next` as the
 ///   checkpoint recovery returns, and its epoch is later than the one recovered before.
 pub open spec fn commit_post(s0: DevState, s: DevState, next: Checkpoint, ok: bool) -> bool {
@@ -601,6 +652,65 @@ pub open spec fn commit_post(s0: DevState, s: DevState, next: Checkpoint, ok: bo
     }
 }
 
+/// The contract of `commit_exec` in terms of the device state `called` it was called
+/// in, which may have writes pending that an earlier failed call left behind.
+///
+/// Either the commit stopped before its first flush succeeded, was not acknowledged and
+/// left the device as it was; or it ran from the state after that flush and met
+/// `commit_post` for it.
+pub open spec fn commit_result(called: DevState, s: DevState, next: Checkpoint, ok: bool) -> bool {
+    &&& s.wf()
+    &&& s.slot_sectors == called.slot_sectors
+    &&& (s == called && !ok) || commit_post(after_flush(called), s, next, ok)
+}
+
+/// On a quiescent device the flush a commit starts with changes nothing, so the commit
+/// meets `commit_post` for the state it was called in.
+pub proof fn lemma_quiescent_commit_result(
+    called: DevState,
+    s: DevState,
+    next: Checkpoint,
+    ok: bool,
+)
+    requires
+        called.wf(),
+        called.pending.len() == 0,
+        (s == called && !ok) || commit_post(after_flush(called), s, next, ok),
+    ensures
+        commit_post(called, s, next, ok),
+{
+    lemma_quiescent_images(called);
+    assert(called.pending =~= Seq::empty());
+    assert(after_flush(called) == called);
+    lemma_quiescent_is_crash_safe(called, next);
+}
+
+/// A device trace with one more state in front.
+pub proof fn lemma_trace_prepend(
+    first: DevState,
+    trace: Seq<DevState>,
+    s0: DevState,
+    last: DevState,
+)
+    requires
+        device_trace(trace, s0, last),
+        device_step(first, s0),
+    ensures
+        device_trace(seq![first] + trace, first, last),
+{
+    let whole = seq![first] + trace;
+    assert forall|i: int| 0 <= i < whole.len() - 1 implies device_step(
+        #[trigger] whole[i],
+        whole[i + 1],
+    ) by {
+        if i >= 1 {
+            assert(whole[i] == trace[i - 1]);
+            assert(whole[i + 1] == trace[i - 1 + 1]);
+            assert(device_step(trace[i - 1], trace[i - 1 + 1]));
+        }
+    }
+}
+
 /// Whatever is observable obeys `crash_model`.
 pub proof fn lemma_observable_obeys_model(s: DevState, c: Seq<u8>)
     requires
@@ -611,6 +721,8 @@ pub proof fn lemma_observable_obeys_model(s: DevState, c: Seq<u8>)
 {
     if crash_possible(s, c) {
         lemma_crash_obeys_model(s, c);
+    } else {
+        lemma_reads_obey_model(s);
     }
 }
 
@@ -712,6 +824,7 @@ pub proof fn lemma_clear_flushed(s0: DevState, s: DevState, t: Which)
         s.wf(),
         s.pending.len() == 0,
         s.current == s.persisted,
+        sector(s.current, slot_base(s0.slot_sectors, t)) == zeros(512),
         phase_payload(s0, s, t),
 {
     let base = slot_base(s0.slot_sectors, t);
@@ -733,8 +846,8 @@ pub proof fn lemma_payload_starts(s0: DevState, t: Which)
 {
 }
 
-/// Issuing a write to a payload sector of the target, whether it succeeds or fails,
-/// stays in the payload phase.
+/// Issuing a write to a payload sector of the target, or a write of zeros to its
+/// header sector, stays in the payload phase whether it succeeds or fails.
 pub proof fn lemma_payload_write(
     s0: DevState,
     s: DevState,
@@ -750,7 +863,7 @@ pub proof fn lemma_payload_write(
         s2.persisted == s.persisted,
         s2.pending == s.pending.push((lba, data)),
         in_slot(s0.slot_sectors, t, lba),
-        lba != slot_base(s0.slot_sectors, t),
+        lba == slot_base(s0.slot_sectors, t) ==> data == zeros(512),
     ensures
         phase_payload(s0, s2, t),
 {
@@ -759,7 +872,7 @@ pub proof fn lemma_payload_write(
         s0.slot_sectors,
         t,
         (#[trigger] s2.pending[k]).0,
-    ) && s2.pending[k].0 != slot_base(s0.slot_sectors, t) by {
+    ) && (s2.pending[k].0 == slot_base(s0.slot_sectors, t) ==> s2.pending[k].1 == zeros(512)) by {
         if k < last {
             assert(s2.pending[k] == s.pending[k]);
         }
@@ -776,10 +889,7 @@ pub proof fn lemma_payload_flushed(s0: DevState, s: DevState, t: Which, next: Ch
                 s0.persisted,
                 lba,
             ),
-        sector(s.current, slot_base(s0.slot_sectors, t)) == sector(
-            s.persisted,
-            slot_base(s0.slot_sectors, t),
-        ),
+        sector(s.current, slot_base(s0.slot_sectors, t)) == zeros(512),
         payload_in_place(s.current, s0.slot_sectors, t, encode(next)),
     ensures
         after_flush(s).wf(),
@@ -1021,10 +1131,75 @@ pub proof fn lemma_acknowledged_commit_is_durable(
     lemma_images_equal_by_sector(c, s.persisted, s.sectors());
 }
 
+/// I1 and I3 for the executable commit, at any device state that is crash safe: every
+/// state `commit_exec` goes through, and the state it returns in.
+///
+/// Whatever the next reader of the device finds, after a crash or by reading it back,
+/// recovery returns exactly the checkpoint it returned before the commit or exactly
+/// the new one (I3), at an epoch that is not lower. If there was a checkpoint before
+/// the commit, a slot still holds that checkpoint or the new one (I1).
+pub proof fn lemma_crash_safe_recovers(s0: DevState, s: DevState, next: Checkpoint, c: Seq<u8>)
+    requires
+        crash_safe(s0, s, next),
+        observable(s, c),
+    ensures
+        recover(decode(c, s0.slot_sectors)) == recover(disk_of(s0)) || recover(
+            decode(c, s0.slot_sectors),
+        ) == Some(next),
+        epoch_of(recover(decode(c, s0.slot_sectors))) >= epoch_of(recover(disk_of(s0))),
+        recover(disk_of(s0)) is Some ==> exists|w: Which|
+            {
+                ||| #[trigger] get(decode(c, s0.slot_sectors), w) == Slot::Valid(
+                    recover(disk_of(s0)).unwrap(),
+                )
+                ||| get(decode(c, s0.slot_sectors), w) == Slot::Valid(next)
+            },
+{
+    let d0 = disk_of(s0);
+    let d = decode(c, s0.slot_sectors);
+    assert(commit_outcome(d0, d, next));
+    if d != d0 {
+        let t = choose|t: Which| #[trigger] commit_pre(d0, t, next) && commit_step(d0, d, t, next);
+        commit_step_recovers(d0, d, t, next);
+    }
+    recover_is_max(d);
+}
+
+/// I1 and I3 for `commit_exec`, stated on its contract.
+///
+/// Let `commit_exec` be called on a device in state `s0` (after the flush it starts
+/// with) and return in state `s`, with `ok` saying whether it returned `Ok`. Whatever
+/// the next reader of the device finds, recovery returns exactly the checkpoint it
+/// returned before the commit or exactly `next`, never an earlier epoch and never a
+/// blend. After `Ok` it returns `next`.
+pub proof fn commit_exec_recovers_old_or_new(
+    s0: DevState,
+    s: DevState,
+    next: Checkpoint,
+    ok: bool,
+    c: Seq<u8>,
+)
+    requires
+        commit_post(s0, s, next, ok),
+        observable(s, c),
+    ensures
+        recover(decode(c, s0.slot_sectors)) == recover(disk_of(s0)) || recover(
+            decode(c, s0.slot_sectors),
+        ) == Some(next),
+        epoch_of(recover(decode(c, s0.slot_sectors))) >= epoch_of(recover(disk_of(s0))),
+        ok ==> recover(decode(c, s0.slot_sectors)) == Some(next),
+{
+    lemma_crash_safe_recovers(s0, s, next, c);
+    if ok {
+        lemma_acknowledged_commit_is_durable(s0, s, next, c);
+    }
+}
+
 /// One call of `commit_exec` in the life of a machine, and what the next reader of the
 /// device found afterwards.
 pub struct Attempt {
-    /// The device state when the commit was called.
+    /// The device state the commit started from: the state when it was called, after
+    /// the flush it issues before its first write.
     pub before: DevState,
     /// The device state when the commit returned.
     pub after: DevState,
@@ -1032,7 +1207,7 @@ pub struct Attempt {
     pub next: Checkpoint,
     /// Whether the commit returned `Ok`.
     pub acked: bool,
-    /// The device contents the next reader found: after a crash, or as left.
+    /// The device contents the next reader found: after a crash, or read back as left.
     pub found: Seq<u8>,
 }
 
@@ -1123,6 +1298,46 @@ pub proof fn acknowledged_commits_stay_durable(es: Seq<Attempt>, i: int, j: int)
     assert(h[0].acked == 0);
     ack_implies_durable(h, i + 1, j + 1);
     assert(h[i + 1].acked == es[i].next.epoch);
+}
+
+/// Lemma 4 for the executable commit: `epochs_monotone` applied to the device.
+///
+/// Take any sequence of calls of `commit_exec`, each meeting its contract, with crashes
+/// and reboots anywhere between and during them, acknowledged or not. The epoch
+/// recovery returns never goes backward: what is found after call `j` recovers an epoch
+/// at least as high as what was on the device before call `i`, and at least as high as
+/// what was found after call `i`.
+pub proof fn recovered_epochs_never_decrease(es: Seq<Attempt>, i: int, j: int)
+    requires
+        forall|k: int| 0 <= k < es.len() ==> attempt_ok(#[trigger] es[k]),
+        chained(es),
+        0 <= i <= j < es.len(),
+    ensures
+        epoch_of(recover(disk_of(es[i].before))) <= epoch_of(
+            recover(decode(es[j].found, es[j].before.slot_sectors)),
+        ),
+        epoch_of(recover(decode(es[i].found, es[i].before.slot_sectors))) <= epoch_of(
+            recover(decode(es[j].found, es[j].before.slot_sectors)),
+        ),
+{
+    let h = Seq::new(es.len() + 1, |k: int| run_after(es, k as nat).disk);
+    assert forall|k: int| 0 <= k < h.len() - 1 implies (#[trigger] h[k]) == h[k + 1] || attempt(
+        h[k],
+        h[k + 1],
+    ) by {
+        let e = es[k];
+        assert(attempt_ok(e));
+        assert(h[k] == disk_of(e.before));
+        assert(commit_outcome(h[k], h[k + 1], e.next));
+        if h[k] != h[k + 1] {
+            let t = choose|t: Which| #[trigger]
+                commit_pre(h[k], t, e.next) && commit_step(h[k], h[k + 1], t, e.next);
+            assert(commit_pre(h[k], t, e.next) && commit_step(h[k], h[k + 1], t, e.next));
+        }
+    }
+    assert(history(h));
+    epochs_monotone(h, i, j + 1);
+    epochs_monotone(h, i + 1, j + 1);
 }
 
 } // verus!

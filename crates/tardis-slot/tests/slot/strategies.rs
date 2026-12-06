@@ -54,6 +54,13 @@ pub fn fate() -> impl Strategy<Value = Fate> {
         Just(Fate::Dropped),
         (0..=SECTOR).prop_map(Fate::TornPrefix),
         (0..=SECTOR).prop_map(Fate::TornSuffix),
+        (0..=SECTOR, 0..=SECTOR).prop_map(|(a, b)| Fate::TornWindow(a.min(b), a.max(b))),
+        // Tears along the header fields: magic, epoch, length, the two hashes.
+        (0usize..5, 1usize..6).prop_map(|(a, b)| {
+            let edges = [0, 8, 16, 24, 56, 88, SECTOR];
+            Fate::TornWindow(edges[a], edges[(a + b).min(6)])
+        }),
+        any::<u64>().prop_map(Fate::Scattered),
         any::<u64>().prop_map(Fate::Garbage),
     ]
 }
@@ -79,14 +86,14 @@ pub struct Step {
     pub fates: Vec<Fate>,
 }
 
-/// One step. The power cut lands anywhere in a commit of up to three payload sectors,
-/// or after it.
+/// One step. The power cut lands anywhere in a commit of up to three payload sectors
+/// (nine writes and flushes at most), or after it.
 pub fn step() -> impl Strategy<Value = Step> {
     (
         cells(),
         proptest::option::weighted(0.25, any::<Index>()),
         1u64..=3,
-        proptest::option::weighted(0.7, 0usize..8),
+        proptest::option::weighted(0.7, 0usize..10),
         fates(),
     )
         .prop_map(|(cells, reuse, bump, cut, fates)| Step {

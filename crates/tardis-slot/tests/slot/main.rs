@@ -13,6 +13,7 @@
 //! | `crash` | Crashes at every step and over random schedules (I1, I3, I4) |
 //! | `damage` | Damage to one slot and to both |
 //! | `io_errors` | Injected read, write and flush failures |
+//! | `regress` | Regression tests for defects found in review |
 //!
 //! Test code may use `unwrap()` and `expect()`; the helper functions here are test code
 //! too, but Clippy only recognises `#[test]` functions, hence the crate-level `allow`.
@@ -25,6 +26,7 @@ mod damage;
 mod driver;
 mod io_errors;
 mod oracle;
+mod regress;
 mod sim;
 mod sim_self_test;
 mod strategies;

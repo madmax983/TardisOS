@@ -192,6 +192,35 @@ fn a_commit_after_damage_to_both_slots_starts_over_in_slot_a() {
     );
 }
 
+/// A header that passes every header check but announces a payload longer than the
+/// slot can hold. Recovery ignores the slot, and the next commit clears that header
+/// before it reuses the slot.
+#[test]
+fn a_valid_header_with_a_payload_length_past_the_slot_is_ignored() {
+    let capacity = u64::try_from(SLOT_BYTES - SECTOR).unwrap();
+    for (newer, older) in [(SlotId::A, SlotId::B), (SlotId::B, SlotId::A)] {
+        for payload_len in [capacity + 1, capacity + 512, u64::MAX] {
+            let mut dev = two_checkpoints(newer);
+            let header = oracle::header_for(9, payload_len, &[]);
+            dev.overwrite(slot_offset(newer), &header);
+            assert_eq!(
+                oracle::recover(dev.image(), SLOT_SECTORS),
+                Some((older, patterned(2)))
+            );
+            assert_eq!(recovered(&mut dev), Some((older, patterned(2))));
+            assert_eq!(dev.out_of_range_requests(), 0);
+
+            dev.clear_ops();
+            assert_eq!(commit_exec(&mut dev, &patterned(3)), Ok(()));
+            assert!(dev
+                .written_lbas()
+                .iter()
+                .all(|lba| dev.slot_of(*lba) == newer));
+            assert_eq!(recovered(&mut dev.reboot()), Some((newer, patterned(3))));
+        }
+    }
+}
+
 /// Regression test for a hazard found while specifying the commit step.
 ///
 /// Slot A's payload is damaged while its header for epoch 3 stays intact, so recovery

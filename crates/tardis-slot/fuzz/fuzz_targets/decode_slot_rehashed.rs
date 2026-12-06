@@ -34,13 +34,20 @@ fuzz_target!(|data: &[u8]| {
     if flags & 2 == 2 && input.len() > SECTOR {
         let at = SECTOR + usize::from(flags >> 2) % (input.len() - SECTOR);
         input[at] ^= 0x01;
-        assert!(!check_decode(&input), "decoded a payload with one bit flipped");
+        assert!(
+            !check_decode(&input),
+            "decoded a payload with one bit flipped"
+        );
         return;
     }
 
     if check_decode(&input) {
         let decoded = decode_slot(&input);
         input.extend_from_slice(&[0xA5; 37]);
-        assert_eq!(decode_slot(&input), decoded, "trailing bytes changed the result");
+        assert_eq!(
+            decode_slot(&input),
+            decoded,
+            "trailing bytes changed the result"
+        );
     }
 });

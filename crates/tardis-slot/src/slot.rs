@@ -2,9 +2,10 @@
 //!
 //! `recover_exec` is verified to return exactly `recover(decode(..))` of the contents
 //! the device reads back. `commit_exec` is verified to keep the device, at every
-//! request it makes, in a state of the protocol described in [`crate::refine`], for
-//! which lemma 7 shows that a crash leaves a legal outcome of the commit; and to return
-//! `Ok` only when the new checkpoint is durable.
+//! request it makes after its first flush, in a state of the protocol described in
+//! [`crate::refine`], for which lemma 7 shows that a crash, or reading the device back,
+//! finds a legal outcome of the commit; and to return `Ok` only when the new checkpoint
+//! is durable.
 use alloc::vec::Vec;
 use vstd::prelude::*;
 
@@ -24,20 +25,25 @@ use crate::model::Checkpoint;
 use crate::model::{epoch_of, get, latest, other, recover, Slot, Which};
 #[cfg(verus_only)]
 use crate::refine::{
-    chunk, commit_post, commit_setup, commit_trace_so_far, crash_safe, device_step, device_trace,
-    disk_of, header_harmless, in_slot, lemma_clear_flushed, lemma_clear_write, lemma_commit_starts,
-    lemma_done_recovers, lemma_get_decode, lemma_header_flushed, lemma_header_write,
-    lemma_payload_flushed, lemma_payload_starts, lemma_payload_write, lemma_quiescent_images,
-    lemma_quiescent_is_crash_safe, lemma_slot_header, lemma_trace_is_crash_safe, lemma_trace_push,
+    chunk, commit_post, commit_result, commit_setup, commit_trace_so_far, crash_safe, device_step,
+    device_trace, disk_of, header_harmless, in_slot, lemma_clear_flushed, lemma_clear_write,
+    lemma_commit_starts, lemma_done_recovers, lemma_get_decode, lemma_header_flushed,
+    lemma_header_write, lemma_payload_flushed, lemma_payload_starts, lemma_payload_write,
+    lemma_quiescent_commit_result, lemma_quiescent_images, lemma_slot_header,
+    lemma_trace_is_crash_safe, lemma_trace_prepend, lemma_trace_push,
     lemma_unchosen_valid_target_is_harmless, payload_in_place, phase_done, phase_header,
     phase_payload, sectors_for, slot_base, write_step,
 };
-use crate::types::{CheckpointImage, Epoch, Lba, SlotId};
+use crate::types::{CheckpointImage, Epoch, Geometry, Lba, SlotId};
 
 verus! {
 
 /// Bytes in one sector, as a `u64` for sector arithmetic.
 const SECTOR_BYTES: u64 = 512;
+
+/// The most sectors a slot can have: with more, the byte offsets of a device of two
+/// slots do not fit a `u64`. This is `u64::MAX / 1024`.
+const MAX_SLOT_SECTORS: u64 = 0x3f_ffff_ffff_ffff;
 
 /// What reading one slot found.
 struct SlotRead {
@@ -45,6 +51,48 @@ struct SlotRead {
     image: Option<CheckpointImage>,
     /// Whether the slot's header sector passes the header checks, whatever the payload.
     header_valid: bool,
+    /// Whether the slot's header sector is all zeros.
+    header_zero: bool,
+}
+
+/// The slot size of the device, checked at run time.
+///
+/// The device contract already promises a geometry that fits (`DevState::wf`), so in
+/// verified code the error cannot happen. The check is for a driver that reports a
+/// geometry it should not: the sector arithmetic below would overflow on it.
+fn checked_slot_sectors<D: BlockDevice>(dev: &D) -> (r: Result<u64, SlotError>)
+    requires
+        dev.view().wf(),
+    ensures
+        r matches Ok(n) && n as nat == dev.view().slot_sectors,
+{
+    let geometry: Geometry = dev.geometry();
+    if geometry.slot_sectors == 0 || geometry.slot_sectors > MAX_SLOT_SECTORS {
+        return Err(SlotError::BadGeometry(geometry));
+    }
+    Ok(geometry.slot_sectors)
+}
+
+/// Whether every byte of a sector is zero.
+const fn is_zero_sector(data: &[u8; 512]) -> (r: bool)
+    ensures
+        r == (data@ == zeros(512)),
+{
+    let mut i: usize = 0;
+    while i < 512
+        invariant
+            i <= 512,
+            forall|k: int| 0 <= k < i ==> data@[k] == 0u8,
+        decreases 512 - i,
+    {
+        if data[i] != 0 {
+            assert(zeros(512)[i as int] == 0u8);
+            return false;
+        }
+        i += 1;
+    }
+    assert(data@ =~= zeros(512));
+    true
 }
 
 /// The decoder agrees on a slot and on any prefix of it that holds the header sector
@@ -97,6 +145,9 @@ fn read_slot<D: BlockDevice>(dev: &mut D, slot: SlotId, slot_sectors: u64) -> (r
             &&& found.header_valid == decode_header(
                 sector(s.current, slot_base(s.slot_sectors, slot@)),
             ) is Some
+            &&& found.header_zero == (sector(s.current, slot_base(s.slot_sectors, slot@)) == zeros(
+                512,
+            ))
             &&& match found.image {
                 Some(image) => get(d, slot@) == Slot::Valid(image@) && image.wf(),
                 None => get(d, slot@) is Invalid,
@@ -117,11 +168,12 @@ fn read_slot<D: BlockDevice>(dev: &mut D, slot: SlotId, slot_sectors: u64) -> (r
             return Err(e);
         },
     };
+    let header_zero = is_zero_sector(&header);
     let Ok(fields) = decode_header_exec(header.as_slice()) else {
-        return Ok(SlotRead { image: None, header_valid: false });
+        return Ok(SlotRead { image: None, header_valid: false, header_zero });
     };
     if fields.payload_len > (slot_sectors - 1) * SECTOR_BYTES {
-        return Ok(SlotRead { image: None, header_valid: true });
+        return Ok(SlotRead { image: None, header_valid: true, header_zero });
     }
     let mut payload_sectors = fields.payload_len / SECTOR_BYTES;
     if payload_sectors * SECTOR_BYTES != fields.payload_len {
@@ -166,7 +218,7 @@ fn read_slot<D: BlockDevice>(dev: &mut D, slot: SlotId, slot_sectors: u64) -> (r
         lemma_decode_prefix(full, bytes@);
     };
     let image = decode_slot(bytes.as_slice()).ok();
-    Ok(SlotRead { image, header_valid: true })
+    Ok(SlotRead { image, header_valid: true, header_zero })
 }
 
 /// Recovery: reads both slots and returns the valid checkpoint with the higher epoch.
@@ -176,10 +228,19 @@ fn read_slot<D: BlockDevice>(dev: &mut D, slot: SlotId, slot_sectors: u64) -> (r
 /// `Ok(None)` means neither slot holds a valid checkpoint: the caller must report it
 /// and start from epoch 0. The device is only read.
 ///
+/// The result describes what the device reads back, which includes writes no flush has
+/// made durable yet. That matters only after a commit that returned a device error and
+/// no reboot: recovery then returns the checkpoint from before that commit or the one
+/// it was writing (`commit_exec_recovers_old_or_new`), and the latter can still be lost
+/// in a crash until a later commit or flush succeeds.
+///
 /// # Errors
 ///
 /// [`SlotError::Device`] when a read fails. A failed read is never taken for an
 /// invalid slot.
+///
+/// [`SlotError::BadGeometry`] when the device reports a slot size of 0 or one whose
+/// byte offsets do not fit a `u64`. A device that meets its contract never does.
 pub fn recover_exec<D: BlockDevice>(dev: &mut D) -> (r: Result<
     Option<(SlotId, CheckpointImage)>,
     SlotError,
@@ -201,7 +262,12 @@ pub fn recover_exec<D: BlockDevice>(dev: &mut D) -> (r: Result<
             Err(e) => e is Device,
         },
 {
-    let slot_sectors = dev.geometry().slot_sectors;
+    let slot_sectors = match checked_slot_sectors(dev) {
+        Ok(slot_sectors) => slot_sectors,
+        Err(e) => {
+            return Err(e);
+        },
+    };
     let a = match read_slot(dev, SlotId::A, slot_sectors) {
         Ok(found) => found,
         Err(e) => {
@@ -344,8 +410,12 @@ struct Plan {
     target: SlotId,
     /// Sectors in one slot.
     slot_sectors: u64,
-    /// Whether the target holds a leftover header that must be cleared first.
+    /// Whether the target holds a leftover header that passes the header checks over
+    /// an invalid payload. It must be zeroed and flushed before the payload is touched.
     clear: bool,
+    /// Whether the target's header sector must be zeroed along with the payload,
+    /// because it holds something other than zeros and `clear` does not apply.
+    wipe: bool,
 }
 
 /// Whether `plan` is a sound plan for committing `next` from the quiescent state `s0`.
@@ -358,23 +428,27 @@ spec fn plan_ok(plan: Plan, s0: DevState, next: Checkpoint) -> bool {
         disk_of(s0),
         plan.target@,
     )
+    &&& !plan.clear && !plan.wipe ==> sector(s0.persisted, slot_base(s0.slot_sectors, plan.target@))
+        == zeros(512)
 }
 
-/// Everything a commit does before its first write: validates and encodes the image,
+/// Everything a commit does before its first flush: validates and encodes the image,
 /// reads both slots, and picks the target.
+///
+/// The plan is made from what the device reads back, and it is sound for the device
+/// state after a flush, when those contents are the durable ones.
 fn plan_commit<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r: Result<Plan, SlotError>)
     requires
         old(dev).view().wf(),
-        old(dev).view().pending.len() == 0,
     ensures
         final(dev).view() == old(dev).view(),
-        r matches Ok(plan) ==> plan_ok(plan, old(dev).view(), next@) && next.wf(),
+        r matches Ok(plan) ==> plan_ok(plan, after_flush(old(dev).view()), next@) && next.wf(),
 {
-    let ghost s0 = dev.view();
+    let ghost s0 = after_flush(dev.view());
     let ghost ss = s0.slot_sectors;
     let ghost d0 = disk_of(s0);
-    assert(s0.current == s0.persisted) by {
-        lemma_quiescent_images(s0);
+    assert(s0.wf() && s0.pending.len() == 0 && s0.current == s0.persisted) by {
+        lemma_after_flush_wf(dev.view());
     };
     let enc = match encode_checkpoint(next) {
         Ok(enc) => enc,
@@ -382,7 +456,12 @@ fn plan_commit<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r: Resul
             return Err(e);
         },
     };
-    let slot_sectors = dev.geometry().slot_sectors;
+    let slot_sectors = match checked_slot_sectors(dev) {
+        Ok(slot_sectors) => slot_sectors,
+        Err(e) => {
+            return Err(e);
+        },
+    };
     let available = slot_sectors * SECTOR_BYTES;
     let needed = enc.len() as u64;
     if needed > available {
@@ -415,13 +494,16 @@ fn plan_commit<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r: Resul
     if next.epoch.0 <= recovered.0 {
         return Err(SlotError::EpochNotNewer { recovered, requested: next.epoch });
     }
-    let (target_valid, target_header) = match target {
-        SlotId::A => (a.image.is_some(), a.header_valid),
-        SlotId::B => (b.image.is_some(), b.header_valid),
+    let (target_valid, target_header, target_zero) = match target {
+        SlotId::A => (a.image.is_some(), a.header_valid, a.header_zero),
+        SlotId::B => (b.image.is_some(), b.header_valid, b.header_zero),
     };
     // A leftover header in an invalid target could validate against a payload that a
     // crash leaves behind, at an epoch nothing bounds. It must be cleared first.
     let clear = !target_valid && target_header;
+    // The new header is only ever written over zeros: a torn write over anything else
+    // could reassemble a header that was abandoned earlier.
+    let wipe = !clear && !target_zero;
     assert(!clear ==> header_harmless(sector(s0.persisted, slot_base(ss, target@)), d0, target@))
         by {
         if target_valid {
@@ -434,7 +516,7 @@ fn plan_commit<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r: Resul
         }
         lemma_slot_header(s0.persisted, ss, target@);
     };
-    Ok(Plan { enc, target, slot_sectors, clear })
+    Ok(Plan { enc, target, slot_sectors, clear, wipe })
 }
 
 /// Overwrites the target's header sector with zeros and flushes.
@@ -453,6 +535,10 @@ fn clear_header<D: BlockDevice>(
             &&& phase_payload(old(dev).view(), final(dev).view(), plan.target@)
             &&& final(dev).view().current == final(dev).view().persisted
             &&& wrote(old(dev).view(), final(dev).view(), plan.target@, plan.enc@, 1)
+            &&& sector(
+                final(dev).view().current,
+                slot_base(old(dev).view().slot_sectors, plan.target@),
+            ) == zeros(512)
         },
 {
     let ghost s0 = dev.view();
@@ -487,11 +573,12 @@ fn clear_header<D: BlockDevice>(
     (flushed, Ghost(trace))
 }
 
-/// Steps 2 and 3: writes the payload sectors of the target, the last one padded with
-/// zeros, and flushes.
+/// Zeroes the target's header sector if `wipe` says it is not zero yet, writes the
+/// payload sectors of the target, the last one padded with zeros, and flushes.
 fn write_payload<D: BlockDevice>(
     dev: &mut D,
     plan: &Plan,
+    wipe: bool,
     Ghost(s0): Ghost<DevState>,
     Ghost(next): Ghost<Checkpoint>,
     Ghost(trace): Ghost<Seq<DevState>>,
@@ -502,6 +589,8 @@ fn write_payload<D: BlockDevice>(
         phase_payload(s0, old(dev).view(), plan.target@),
         old(dev).view().current == old(dev).view().persisted,
         wrote(s0, old(dev).view(), plan.target@, plan.enc@, 1),
+        !wipe ==> sector(old(dev).view().current, slot_base(s0.slot_sectors, plan.target@))
+            == zeros(512),
     ensures
         commit_trace_so_far(r.1@, s0, final(dev).view(), plan.target@, next),
         r.0 is Ok ==> {
@@ -515,6 +604,19 @@ fn write_payload<D: BlockDevice>(
     let ghost quiet = dev.view();
     let ghost mut trace = trace;
     let base = slot_start(plan.target, plan.slot_sectors);
+    if wipe {
+        let zero = [0u8;512];
+        assert(zero@ =~= zeros(512));
+        let written = write_one(dev, Lba(base), &zero);
+        proof {
+            lemma_payload_write(s0, quiet, dev.view(), t, base as nat, zero@);
+            lemma_trace_push(trace, s0, quiet, dev.view(), t, next);
+            trace = trace.push(dev.view());
+        }
+        if let Err(e) = written {
+            return (Err(e), Ghost(trace));
+        }
+    }
     let mut total = plan.enc.len() / 512;
     if total * 512 != plan.enc.len() {
         total += 1;
@@ -534,7 +636,7 @@ fn write_payload<D: BlockDevice>(
             dev.view().persisted == quiet.persisted,
             phase_payload(s0, dev.view(), t),
             commit_trace_so_far(trace, s0, dev.view(), t, next),
-            sector(dev.view().current, base as nat) == sector(quiet.persisted, base as nat),
+            sector(dev.view().current, base as nat) == zeros(512),
             wrote(s0, dev.view(), t, plan.enc@, j as nat),
         decreases total - j,
     {
@@ -564,8 +666,8 @@ fn write_payload<D: BlockDevice>(
     (flushed, Ghost(trace))
 }
 
-/// Steps 4 and 5: writes the header sector of the target, which is the commit point,
-/// and flushes.
+/// Writes the header sector of the target over the zeros it holds, which is the commit
+/// point, and flushes.
 fn write_header<D: BlockDevice>(
     dev: &mut D,
     plan: &Plan,
@@ -610,7 +712,8 @@ fn write_header<D: BlockDevice>(
     (flushed, Ghost(trace))
 }
 
-/// The writing half of a commit: clear if needed, payload, flush, header, flush.
+/// The writing half of a commit, from a quiescent device: clear and flush if needed,
+/// zero the header and write the payload, flush, write the header, flush.
 fn run_plan<D: BlockDevice>(dev: &mut D, plan: &Plan, Ghost(next): Ghost<Checkpoint>) -> (r: (
     Result<(), DevError>,
     Ghost<Seq<DevState>>,
@@ -643,7 +746,15 @@ fn run_plan<D: BlockDevice>(dev: &mut D, plan: &Plan, Ghost(next): Ghost<Checkpo
             lemma_quiescent_images(s0);
         };
     }
-    let (payload, Ghost(after)) = write_payload(dev, plan, Ghost(s0), Ghost(next), Ghost(trace));
+    let wipe = plan.wipe && !plan.clear;
+    let (payload, Ghost(after)) = write_payload(
+        dev,
+        plan,
+        wipe,
+        Ghost(s0),
+        Ghost(next),
+        Ghost(trace),
+    );
     if let Err(e) = payload {
         return (Err(e), Ghost(after));
     }
@@ -653,11 +764,12 @@ fn run_plan<D: BlockDevice>(dev: &mut D, plan: &Plan, Ghost(next): Ghost<Checkpo
 /// The commit, together with the device states it went through.
 ///
 /// This is [`commit_exec`] returning, as ghost data, the trace of device states: the
-/// state before the call, then the state after every write and flush request. The
+/// state when it was called, then the state after every flush and write request. The
 /// contract says that the trace is faithful (consecutive states are one device request
-/// apart and the last is the state at return) and that every state in it is crash
-/// safe: whatever a crash at that point leaves on the device decodes to the disk before
-/// the commit or to one `commit_step` from it. See [`commit_exec`] for the behaviour.
+/// apart and the last is the state at return) and that every state after the first
+/// flush is crash safe: whatever a crash at that point leaves on the device, or the
+/// device reads back, decodes to the disk as of that flush or to one `commit_step` from
+/// it. See [`commit_exec`] for the behaviour.
 ///
 /// # Errors
 ///
@@ -668,36 +780,71 @@ pub fn commit_traced<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r:
 ))
     requires
         old(dev).view().wf(),
-        old(dev).view().pending.len() == 0,
     ensures
-        commit_post(old(dev).view(), final(dev).view(), next@, r.0 is Ok),
+        commit_result(old(dev).view(), final(dev).view(), next@, r.0 is Ok),
+        old(dev).view().pending.len() == 0 ==> commit_post(
+            old(dev).view(),
+            final(dev).view(),
+            next@,
+            r.0 is Ok,
+        ),
         device_trace(r.1@, old(dev).view(), final(dev).view()),
         forall|i: int|
-            0 <= i < r.1@.len() ==> crash_safe(old(dev).view(), #[trigger] r.1@[i], next@),
+            1 <= i < r.1@.len() ==> crash_safe(
+                after_flush(old(dev).view()),
+                #[trigger] r.1@[i],
+                next@,
+            ),
         r.0 is Ok ==> next.wf(),
         r.0 matches Err(e) ==> !(e is Device) ==> final(dev).view() == old(dev).view(),
 {
-    let ghost s0 = dev.view();
-    let ghost untouched = seq![s0];
+    let ghost called = dev.view();
+    let ghost untouched = seq![called];
     let plan = match plan_commit(dev, next) {
         Ok(plan) => plan,
         Err(e) => {
-            assert(crash_safe(s0, s0, next@)) by {
-                lemma_quiescent_is_crash_safe(s0, next@);
-            };
+            proof {
+                if called.pending.len() == 0 {
+                    lemma_quiescent_commit_result(called, called, next@, false);
+                }
+            }
             return (Err(e), Ghost(untouched));
         },
     };
+    // Whatever an earlier call left unflushed becomes durable here or the commit stops:
+    // the plan was made from what the device reads back, and nothing may be written
+    // until that is what a crash would leave.
+    if let Err(e) = flush_all(dev) {
+        proof {
+            if called.pending.len() == 0 {
+                lemma_quiescent_commit_result(called, called, next@, false);
+            }
+        }
+        return (Err(SlotError::Device(e)), Ghost(untouched));
+    }
+    let ghost s0 = dev.view();
     let (done, Ghost(trace)) = run_plan(dev, &plan, Ghost(next@));
     proof {
         lemma_trace_is_crash_safe(trace, s0, dev.view(), plan.target@, next@);
         if done is Ok {
             lemma_done_recovers(s0, dev.view(), plan.target@, next@);
         }
+        lemma_trace_prepend(called, trace, s0, dev.view());
+        assert forall|i: int| 1 <= i < (seq![called] + trace).len() implies crash_safe(
+            s0,
+            #[trigger] (seq![called] + trace)[i],
+            next@,
+        ) by {
+            assert((seq![called] + trace)[i] == trace[i - 1]);
+        }
+        if called.pending.len() == 0 {
+            lemma_quiescent_commit_result(called, dev.view(), next@, done is Ok);
+        }
     }
+    let ghost whole = seq![called] + trace;
     match done {
-        Ok(()) => (Ok(()), Ghost(trace)),
-        Err(e) => (Err(SlotError::Device(e)), Ghost(trace)),
+        Ok(()) => (Ok(()), Ghost(whole)),
+        Err(e) => (Err(SlotError::Device(e)), Ghost(whole)),
     }
 }
 
@@ -707,39 +854,59 @@ pub fn commit_traced<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r:
 /// neither slot is valid):
 ///
 /// 1. Read both slots to find the target and the recovered epoch.
-/// 2. Only if the target is invalid but its header sector still passes the header
+/// 2. Flush, so that everything read in step 1 is durable.
+/// 3. Only if the target is invalid but its header sector still passes the header
 ///    checks: overwrite that header with zeros and flush.
-/// 3. Write the payload sectors of the target, the last one padded with zeros.
-/// 4. Flush.
-/// 5. Write the header sector of the target. This is the commit point.
-/// 6. Flush. Only then return `Ok`, which is the acknowledgement.
+/// 4. Unless the target's header sector is all zeros already: overwrite it with zeros.
+/// 5. Write the payload sectors of the target, the last one padded with zeros.
+/// 6. Flush.
+/// 7. Write the header sector of the target, over zeros. This is the commit point.
+/// 8. Flush. Only then return `Ok`, which is the acknowledgement.
 ///
 /// The slot recovery would choose is never written. Wherever a crash stops the commit,
-/// and whatever it returns, the next [`recover_exec`] returns the checkpoint it
-/// returned before the commit or exactly `next`. After `Ok`, it returns `next`.
+/// and whatever it returns, the next [`recover_exec`] returns the checkpoint it would
+/// have returned after step 2 or exactly `next`, with or without a reboot in between.
+/// After `Ok`, it returns `next`.
 ///
-/// The device must have no unflushed writes when this is called, which is the case
-/// after a boot and after any call that returned without a device error.
+/// # After a device error
+///
+/// A commit that returned [`SlotError::Device`] is not acknowledged. It may have left
+/// writes unflushed, so `recover_exec` without a reboot may return `next` although a
+/// crash could still lose it. The caller may reboot, or carry on and commit again:
+/// step 2 of the next commit makes the leftover writes durable before anything is
+/// planned on them, or fails. An acknowledged checkpoint is never lost either way.
+///
+/// # Epochs
+///
+/// Any epoch later than the recovered one is accepted; the design's kernel advances it
+/// by one per commit. `u64::MAX` is terminal: once it is committed, every later commit
+/// fails with [`SlotError::EpochNotNewer`].
 ///
 /// # Errors
 ///
-/// Before any write: [`SlotError::CellsNotAscending`] when the cell ids are not
-/// strictly ascending, [`SlotError::ZeroEpoch`] for epoch 0, [`SlotError::TooLarge`]
-/// when the encoding does not fit a slot, and [`SlotError::EpochNotNewer`] when the
-/// epoch is not later than the recovered one. For these the device is unchanged.
+/// Before any write or flush: [`SlotError::CellsNotAscending`] when the cell ids are
+/// not strictly ascending, [`SlotError::ZeroEpoch`] for epoch 0,
+/// [`SlotError::BadGeometry`] when the device reports a slot size of 0 or one whose
+/// byte offsets do not fit a `u64`, [`SlotError::TooLarge`] when the encoding does not
+/// fit a slot, and [`SlotError::EpochNotNewer`] when the epoch is not later than the
+/// recovered one. For these the device is unchanged.
 ///
 /// [`SlotError::Device`] when a read, write or flush fails. The commit is not
-/// acknowledged and the device must be treated as crashed: reboot and recover before
-/// committing again.
+/// acknowledged; see "After a device error".
 pub fn commit_exec<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r: Result<
     (),
     SlotError,
 >)
     requires
         old(dev).view().wf(),
-        old(dev).view().pending.len() == 0,
     ensures
-        commit_post(old(dev).view(), final(dev).view(), next@, r is Ok),
+        commit_result(old(dev).view(), final(dev).view(), next@, r is Ok),
+        old(dev).view().pending.len() == 0 ==> commit_post(
+            old(dev).view(),
+            final(dev).view(),
+            next@,
+            r is Ok,
+        ),
         r is Ok ==> next.wf(),
         r matches Err(e) ==> !(e is Device) ==> final(dev).view() == old(dev).view(),
 {

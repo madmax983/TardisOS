@@ -489,6 +489,34 @@ fn a_machine_that_dies_at_boot_fails_the_kill_schedules() {
     );
 }
 
+/// A machine that reports failed commits on a healthy device and whose epochs then jump.
+/// It loses nothing it acknowledged, so the resume bounds hold; the schedules fail on
+/// the failure line itself and on the size of the jump.
+#[test]
+fn a_machine_that_fails_spuriously_and_jumps_fails_the_kill_schedules() {
+    let dir = tempfile::tempdir().unwrap();
+    let faulty = rig(dir.path(), &[(MODEL_FAULT_ENV, "spurious-commit-failure")]);
+    let results = scenarios::kill_campaign_with(&faulty, dir.path(), 12, Seed(1), None).unwrap();
+    let error = scenarios::ensure_schedules_hold(&results, |r| &r.kill_anywhere).unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("a commit failed on a device without a fault")
+            && message.contains("COMMIT 4, expected epoch 2"),
+        "{message}"
+    );
+    scenarios::ensure_schedules_hold(&results, |r| &r.epochs).unwrap();
+
+    // A scenario without a device fault refuses the failure line as well. Under a
+    // device fault such a line is expected, and only the jump is a violation.
+    let error = scenarios::block_on(scenarios::two_runs_are_identical(&faulty, dir.path()))
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("a commit failed on a device without a fault"),
+        "{error:#}"
+    );
+}
+
 /// A machine that says neither blank nor damaged after `NO VALID CHECKPOINT`.
 #[tokio::test]
 async fn a_machine_that_does_not_explain_a_fresh_start_is_caught() {

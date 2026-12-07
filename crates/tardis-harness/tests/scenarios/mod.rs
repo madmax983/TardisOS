@@ -19,10 +19,10 @@ use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRu
 use tardis_harness::check::COMMIT_FAILED;
 use tardis_harness::image::{ensure_no_checkpoint, slot_range};
 use tardis_harness::{
-    check_all, check_epochs_monotone, read_write_log, BootEnd, BootRequest, BootSession,
-    BootTranscript, CheckOptions, Counter, Damage, DiskFault, DiskImage, EventKind, KillLanding,
-    KillPlan, KillSchedule, Region, ScheduleLog, ScheduleOutcome, ScheduleShape, Seed, SerialEvent,
-    SlotDigests, Violation, DEFAULT_GEOMETRY,
+    check_all, check_epochs_monotone, check_no_failed_commits, read_write_log, BootEnd,
+    BootRequest, BootSession, BootTranscript, CheckOptions, Counter, Damage, DiskFault, DiskImage,
+    EventKind, KillLanding, KillPlan, KillSchedule, Region, ScheduleLog, ScheduleOutcome,
+    ScheduleShape, Seed, SerialEvent, SlotDigests, Violation, DEFAULT_GEOMETRY,
 };
 use tardis_slot::codec::SECTOR_SIZE;
 use tardis_slot::{Epoch, SlotId};
@@ -129,8 +129,19 @@ fn ensure_commits(boot: &BootTranscript, first: u64, last: u64) -> Result<Vec<(E
     Ok(commits)
 }
 
+/// No checker finds a violation in `boots`, none of which had a device fault: a commit
+/// reported as failed is a violation too.
 fn ensure_no_violations(boots: &[BootTranscript]) -> Result<()> {
-    let violations = check_all(boots, CheckOptions::default());
+    ensure_no_violations_with_fault(boots, None)
+}
+
+/// As [`ensure_no_violations`], for boots of which the one at index `faulty` was given
+/// a [`DiskFault`]: that boot may report failed commits, the others may not.
+fn ensure_no_violations_with_fault(boots: &[BootTranscript], faulty: Option<usize>) -> Result<()> {
+    let mut violations = check_all(boots, CheckOptions::default());
+    violations.extend(check_no_failed_commits(boots).into_iter().filter(|found| {
+        !matches!(found, Violation::FailedCommitWithoutFault { boot, .. } if Some(*boot) == faulty)
+    }));
     ensure!(
         violations.is_empty(),
         "violations: {}; boots: {}",
@@ -140,6 +151,19 @@ fn ensure_no_violations(boots: &[BootTranscript]) -> Result<()> {
             .map(BootTranscript::summary)
             .collect::<Vec<_>>()
             .join(" || ")
+    );
+    Ok(())
+}
+
+/// The boot, whose device was given no fault, reported no failed commit. For boots
+/// the other checkers cannot judge, because the test damaged the image before them.
+fn ensure_no_failed_commits(boot: &BootTranscript) -> Result<()> {
+    let violations = check_no_failed_commits(std::slice::from_ref(boot));
+    ensure!(
+        violations.is_empty(),
+        "violations: {}; boot: {}",
+        list(&violations),
+        boot.summary()
     );
     Ok(())
 }
@@ -197,6 +221,7 @@ async fn committed(
     let session = rig.blank(dir, name)?;
     let boot = session.boot(&BootRequest::halt_after(Epoch(epoch))).await?;
     ensure_halted(&boot, Epoch(epoch))?;
+    ensure_no_failed_commits(&boot)?;
     ensure_commits(&boot, 1, epoch)?;
     Ok((session, boot))
 }
@@ -345,8 +370,8 @@ pub const DEFAULT_KILL_SCHEDULES: u64 = 6;
 pub struct ScheduleResult {
     /// The schedule, with its seed.
     pub schedule: String,
-    /// Violations of the resume bounds, of "zero only without a commit" and of the
-    /// shape of a boot.
+    /// Violations of the resume bounds, of "zero only without a commit", of the shape
+    /// of a boot, and of "no failed commit": the device of a schedule has no fault.
     pub kill_anywhere: Vec<Violation>,
     /// Violations of "epochs never regress".
     pub epochs: Vec<Violation>,
@@ -385,7 +410,8 @@ pub fn ensure_kills_met_commits(results: &[ScheduleResult]) -> Result<()> {
     Ok(())
 }
 
-/// Runs kill schedules and judges each with every checker.
+/// Runs kill schedules and judges each with every checker, [`check_no_failed_commits`]
+/// included: the schedules run on a device without a fault.
 ///
 /// - `TARDIS_KILL_SCHEDULES`: how many schedules (default [`DEFAULT_KILL_SCHEDULES`]).
 /// - `TARDIS_KILL_SEED`: seeds the generator the schedule seeds are drawn from
@@ -456,9 +482,12 @@ pub fn kill_campaign_with(
         .map_err(|error| TestCaseError::fail(format!("{error:#}")))?;
 
         let epochs = check_epochs_monotone(&boots);
+        // No schedule injects a device fault, so a commit reported as failed is a
+        // violation as well.
         let kill_anywhere: Vec<Violation> = check_all(&boots, CheckOptions::default())
             .into_iter()
             .filter(|violation| !epochs.contains(violation))
+            .chain(check_no_failed_commits(&boots))
             .collect();
         let passed = epochs.is_empty() && kill_anywhere.is_empty();
         let last = boots.last().and_then(BootTranscript::boot_report);
@@ -598,6 +627,7 @@ async fn boot_damaged_copy(
     );
     ensure_commits(&boot, next.0, next.0)?;
     ensure_halted(&boot, next)?;
+    ensure_no_failed_commits(&boot)?;
     ensure!(
         session.disk().read_slot(good)? == good_bytes,
         "slot {good:?}, which the kernel resumed from, was written"
@@ -802,7 +832,7 @@ pub async fn a_failed_commit_is_not_acknowledged(rig: &Rig, dir: &Path) -> Resul
     );
     ensure_commits(&healthy, next.0, next.0)?;
     ensure_halted(&healthy, next)?;
-    ensure_no_violations(&[base.boot.clone(), failing, healthy])
+    ensure_no_violations_with_fault(&[base.boot.clone(), failing, healthy], Some(1))
 }
 
 /// `TICK` lines a boot with one failing flush is given before it is killed: enough
@@ -922,7 +952,7 @@ pub async fn commits_resume_after_one_failed_flush(rig: &Rig, dir: &Path) -> Res
             "{what}: expected a RESUME at or after epoch {last_epoch}: {}",
             healthy.summary()
         );
-        ensure_no_violations(&[base.boot.clone(), failing, healthy])
+        ensure_no_violations_with_fault(&[base.boot.clone(), failing, healthy], Some(1))
             .with_context(|| what.clone())?;
         std::fs::remove_file(session.disk().path())?;
     }
@@ -1016,7 +1046,8 @@ pub async fn the_halt_knob_survives_a_skipped_epoch(rig: &Rig, dir: &Path) -> Re
             "{what}: expected RESUME {expected}: {}",
             late.summary()
         );
-        ensure_no_violations(&[base.boot.clone(), failing, late]).with_context(|| what.clone())?;
+        ensure_no_violations_with_fault(&[base.boot.clone(), failing, late], Some(1))
+            .with_context(|| what.clone())?;
         std::fs::remove_file(session.disk().path())?;
     }
     Ok(())
@@ -1173,6 +1204,7 @@ pub async fn a_reboot_changes_no_bytes(rig: &Rig, dir: &Path) -> Result<()> {
         .boot(&BootRequest::halt_after(Epoch(DETERMINISM_EPOCH)))
         .await?;
     ensure_halted(&boot, Epoch(DETERMINISM_EPOCH))?;
+    ensure_no_failed_commits(&boot)?;
     ensure_same_bytes(
         straight.disk(),
         stopped.disk(),
@@ -1189,6 +1221,7 @@ pub async fn a_recommit_reproduces_the_bytes(rig: &Rig, dir: &Path) -> Result<()
     let session = rig.session(disk);
     let boot = session.boot(&BootRequest::halt_after(Epoch(2))).await?;
     ensure_halted(&boot, Epoch(2))?;
+    ensure_no_failed_commits(&boot)?;
     ensure!(
         commits(&boot) == base.commits[1..],
         "the second COMMIT 2 differs from the first: {}",

@@ -64,8 +64,9 @@ pub mod writelog;
 
 pub use campaign::{ScheduleLog, ScheduleOutcome};
 pub use check::{
-    check_all, check_boot_shape, check_epochs_monotone, check_resume_bounds,
-    check_zero_only_without_commit, CheckOptions, Violation, CHECK_UPPER_BOUND,
+    check_all, check_boot_shape, check_epochs_monotone, check_no_failed_commits,
+    check_resume_bounds, check_zero_only_without_commit, CheckOptions, Violation,
+    CHECK_UPPER_BOUND,
 };
 pub use image::{
     Damage, DiskImage, DiskReport, FileDevice, Region, SlotDigests, SlotState, DEFAULT_GEOMETRY,

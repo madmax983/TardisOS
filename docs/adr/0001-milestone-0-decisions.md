@@ -450,7 +450,7 @@ One workspace, one lockfile, one set of lints.
 
 - `crates/tardis-slot` and `crates/tardis-harness` are the `default-members`. A bare
   `cargo build`, `cargo test`, `cargo clippy` or `cargo llvm-cov` builds host crates only.
-- `crates/tardis-kernel` will be listed in `members` and left out of `default-members`. It
+- `crates/tardis-kernel` is listed in `members` and left out of `default-members`. It
   is built with `cargo build -p tardis-kernel --target x86_64-unknown-none`.
 - Host commands must not pass `--workspace`, which would build the kernel for the host.
 
@@ -508,6 +508,9 @@ Beyond the assumptions in `crates/tardis-slot/src/axioms.rs`:
   of `docs/evidence/determinism-two-hosts.md` both run QEMU 8.2.2 from the same Ubuntu
   package.
 - Real hardware: the trigger, the firmware and the device are QEMU's.
+- The hand-started CI job for the kill schedules (`kill-campaign`) has never been run on
+  GitHub; in every CI run so far it was skipped. The 1,000 schedules of
+  `docs/evidence/kill-schedules-1000.log` ran in the development container.
 
 Checked since this record was first written, with the evidence in `docs/evidence/`:
 determinism on two hosts through `determinism::golden` (`determinism-two-hosts.md`), the

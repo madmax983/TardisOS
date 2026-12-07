@@ -81,6 +81,21 @@ cd crates/tardis-slot && cargo +nightly fuzz run decode_slot_rehashed  # hashes 
 | `io_errors` | Every read, write and flush failing in turn |
 | `regress` | One test per defect found in review: abandoned headers reassembled by two tears, a retry without a reboot, a geometry that overflows |
 
+The rows of the RED table in [`docs/milestone-0.md`](../../docs/milestone-0.md) that are
+host tests of this crate (`cargo test -p tardis-slot`, names as in `tests/slot`):
+
+| Row | Test |
+|---|---|
+| Slot codec model test | `crash::commit_crash_recover_sequences_match_the_oracle`, and for the decoder alone `codec::decode_matches_the_oracle_*` |
+| Abandoned header reassembled | `regress::two_torn_header_writes_do_not_resurrect_an_abandoned_checkpoint` |
+| Multi-crash enumeration | `crash::crashes_of_commits_started_from_post_crash_images_are_safe` |
+| Retry without a reboot | `regress::a_retry_without_a_reboot_never_loses_the_acknowledged_checkpoint` |
+| Geometry that does not fit | `regress::a_geometry_that_does_not_fit_is_refused_not_overflowed` |
+| Decoder fuzz | `fuzz/fuzz_targets/decode_slot.rs` and `decode_slot_rehashed.rs`; not a `cargo test`, see `docs/evidence/fuzz-one-hour.md` |
+
+The other rows are tests of the kernel under QEMU and of the harness; their map is in
+`crates/tardis-harness/README.md`.
+
 The fuzz crate in `fuzz/` is outside the workspace and needs a nightly toolchain. The
 benchmark needs `iai-callgrind-runner` at the version of the `iai-callgrind` dependency.
 

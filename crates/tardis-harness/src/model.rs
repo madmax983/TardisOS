@@ -90,6 +90,11 @@ pub enum ModelFault {
     /// bytes back, as a bootloader that probes its disks by writing does. The image
     /// does not change; slot A's header sector was still written outside a commit.
     BootWritesSectorZero,
+    /// On a device that failed nothing, at every commit whose epoch would be even:
+    /// print a `# COMMIT FAILED` line for that epoch, then commit and acknowledge the
+    /// epoch two after it. No acknowledged checkpoint is lost; the machine claims
+    /// failures that did not happen and its epochs jump further than a failure allows.
+    SpuriousCommitFailure,
 }
 
 /// How the model is run.
@@ -220,6 +225,7 @@ impl ModelConfig {
             Some("unexplained-fresh-start") => Some(ModelFault::UnexplainedFreshStart),
             Some("halt-at-exact-epoch") => Some(ModelFault::HaltAtExactEpoch),
             Some("boot-writes-sector-0") => Some(ModelFault::BootWritesSectorZero),
+            Some("spurious-commit-failure") => Some(ModelFault::SpuriousCommitFailure),
             Some(other) => bail!("{MODEL_FAULT_ENV}={other:?} names no fault"),
         };
         Ok(Self {
@@ -435,7 +441,12 @@ pub fn run(config: &ModelConfig, serial: &mut impl Write) -> Result<ModelExit> {
                 }
             }
         }
-        let next = Epoch(base.0 + 1);
+        let mut next = Epoch(base.0 + 1);
+        if config.fault == Some(ModelFault::SpuriousCommitFailure) && next.0.is_multiple_of(2) {
+            let text = format!("{COMMIT_FAILED} epoch {next} counter {counter}: nothing failed");
+            print(serial, &SerialEvent::Diagnostic(text))?;
+            next = Epoch(next.0 + 2);
+        }
         let acknowledgement = SerialEvent::Commit {
             epoch: next,
             counter,
@@ -700,6 +711,20 @@ mod tests {
         let (_, lines) = run_model(&config);
         assert_eq!(lines[0], "RESUME 2 3");
         assert_eq!(lines[lines.len() - 2], "COMMIT 3 6");
+
+        // Epoch 4 is reported as failed on a healthy device and epoch 6 is committed.
+        config.fault = Some(ModelFault::SpuriousCommitFailure);
+        config.halt_after_epoch = Some(Epoch(4));
+        let (exit, lines) = run_model(&config);
+        assert_eq!(exit, ModelExit::Halted(Epoch(6)));
+        assert_eq!(
+            &lines[lines.len() - 3..],
+            [
+                "# COMMIT FAILED epoch 4 counter 9: nothing failed",
+                "COMMIT 6 9",
+                "HALT 6"
+            ]
+        );
     }
 
     #[test]

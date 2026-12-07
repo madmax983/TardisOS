@@ -17,6 +17,10 @@ the map from RED table rows to tests.
 - The checkers in `src/check.rs` are pure and judge only transcripts. Fault-injection
   tests assert their expectations directly, because damage breaks the assumptions of
   the checkers.
+- `check_all` holds whatever fault the device was given. `check_no_failed_commits`
+  holds only without a `DiskFault`; a scenario applies it to every boot that has none
+  (`ensure_no_violations`, `ensure_no_failed_commits`), and the kill schedules apply it
+  to all their boots. Without it a kernel that invents failures passes.
 - A checker must not skip a boot because it has no boot report. A boot the harness
   killed before the report is fine; a boot that left by itself is a violation
   (`ExitWithoutHalt`). When you add a property, ask what a machine that dies early

@@ -53,7 +53,11 @@ What the tests require beyond those shapes:
 - The first `TICK` after `NO VALID CHECKPOINT` carries 0 or 1. `TICK` and `COMMIT`
   counters never go back within a boot; `COMMIT` epochs count up by one from the epoch of
   the boot report. Only the first `COMMIT` after a `# COMMIT FAILED` line may skip
-  epochs: the failed commit may have left its checkpoint on the device.
+  epochs: the failed commit may have left its checkpoint on the device. It may skip at
+  most one epoch for each such line since the last `COMMIT` or the boot report.
+- A boot whose device was given no `DiskFault` prints no `# COMMIT FAILED` line
+  (`check_no_failed_commits`; not part of `check_all`, which also judges boots with a
+  fault). The kill schedules and every scenario boot without a fault require it.
 - After `HALT` the kernel leaves through `isa-debug-exit` (I/O port 0xf4), so the exit
   code of QEMU is odd.
 - A reboot is invisible in the slot bytes: resumed by recovery, the task takes the same
@@ -86,7 +90,7 @@ of the transcript.
 
 ## The RED table rows
 
-| Row | Test in `tests/qemu` |
+| Row | Test in `tests/qemu`, unless another place is named |
 |---|---|
 | Clean reboot | `clean_reboot` |
 | Kill before first commit | `kill::before_first_commit` |
@@ -103,7 +107,15 @@ of the transcript.
 | A boot that dies | `kill::anywhere` judges it; shown by `tests/model`, `a_machine_that_dies_at_boot_fails_the_kill_schedules` |
 | Unexplained fresh start | `kill::anywhere`, and every scenario that calls the checkers |
 | Kills meet commits | `kill::anywhere` (from 50 schedules on), `kill::inside_first_commit` |
-| Determinism | `determinism::two_runs_are_identical`, `a_reboot_changes_no_bytes`, `a_recommit_reproduces_the_bytes`, `golden` |
+| Determinism | `determinism::two_runs_are_identical` |
+| Determinism across a reboot | `determinism::a_reboot_changes_no_bytes` |
+| Determinism of a re-commit | `determinism::a_recommit_reproduces_the_bytes` |
+| Golden digests | `determinism::golden` |
+| Spurious failed commit | `kill::anywhere` and every scenario without a device fault judge it; shown by `tests/model`, `a_machine_that_fails_spuriously_and_jumps_fails_the_kill_schedules`, and by `check::tests::a_commit_may_skip_epochs_only_after_a_failed_commit` and `a_failed_commit_is_a_violation_where_no_fault_was_injected` in `src/check.rs` |
+
+The rows that are host tests of the slot crate (Slot codec model test, Abandoned header
+reassembled, Multi-crash enumeration, Retry without a reboot, Geometry that does not
+fit, Decoder fuzz) are mapped in `crates/tardis-slot/README.md`.
 
 `display::a_screendump_shows_the_framebuffer` is not a row: it checks that the harness can
 take a picture through QMP. `display::the_screen_follows_the_counter_across_a_kill` is
@@ -117,7 +129,8 @@ unit tests with wrong screens.
 Every scenario also runs in `tests/model` against the model machine, and each defect a
 scenario was written for is shown there by a model machine that has it
 (`TARDIS_MODEL_FAULT`): `retry-same-epoch`, `ack-failed-commit`, `die-on-resume`,
-`unexplained-fresh-start`, `forget-checkpoint`, `early-ack`, `halt-at-exact-epoch`, `boot-writes-sector-0`.
+`unexplained-fresh-start`, `forget-checkpoint`, `early-ack`, `halt-at-exact-epoch`,
+`boot-writes-sector-0`, `spurious-commit-failure`.
 
 `kill::anywhere` and `kill::epochs_never_regress` judge the same schedules, which are run
 once. The module documentation of `tests/qemu/main.rs` lists the environment variables

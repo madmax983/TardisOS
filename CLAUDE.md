@@ -22,7 +22,8 @@ in ring 0.
 - Three kinds of `# ` lines are read by the harness: after `NO VALID CHECKPOINT` a line
   says `blank` (every sector zero) or `damaged`, never both; a commit that was not
   acknowledged is reported with `# COMMIT FAILED ...`, after which the next `COMMIT` may
-  skip an epoch; `# PANIC ...` fails any test.
+  skip an epoch (one for each such line, no more), and which fails any test whose device
+  was given no fault; `# PANIC ...` fails any test.
 - `scripts/build-kernel.sh` writes `${CARGO_TARGET_DIR:-target}/tardis/tardis.iso`; the
   harness finds it there or through `TARDIS_ISO`.
 - The slot size is in `crates/tardis-harness/slot-sectors.txt`, read by the harness, the

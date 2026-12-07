@@ -11,6 +11,7 @@
 //! | [`check_epochs_monotone`] | The epochs reported at boot never go backward |
 //! | [`check_zero_only_without_commit`] | `NO VALID CHECKPOINT` appears only while no commit was acknowledged |
 //! | [`check_boot_shape`] | Each boot reports once, before it counts, explains a fresh start, commits in order, reports no panic, and leaves by itself only after `HALT` |
+//! | [`check_no_failed_commits`] | No boot reports a failed commit. Holds only for boots whose device was given no fault, so it is not part of [`check_all`] |
 //!
 //! Two kinds of `# ` lines are read by [`check_boot_shape`], by their first words:
 //! [`COMMIT_FAILED`] and [`PANIC`]. Every other diagnostic is free text, except that
@@ -22,8 +23,9 @@ use crate::session::{BootEnd, BootTranscript};
 
 /// How the `# ` line of a commit that was not acknowledged starts, after the `# `.
 ///
-/// After such a line the next `COMMIT` of the boot may skip epochs: the failed commit
+/// After such a line the next `COMMIT` of the boot may skip an epoch: the failed commit
 /// may have left its checkpoint on the device, and the kernel then commits past it.
+/// Each line excuses one epoch, because one failed commit leaves at most one checkpoint.
 pub const COMMIT_FAILED: &str = "COMMIT FAILED";
 
 /// How the `# ` line of a kernel panic starts, after the `# `.
@@ -118,7 +120,8 @@ pub enum Violation {
         /// The early event.
         event: SerialEvent,
     },
-    /// A `COMMIT` whose epoch is not the one after the previous epoch of the boot.
+    /// A `COMMIT` whose epoch is not the one after the previous epoch of the boot, nor,
+    /// after failed commits, at most as many epochs further as commits failed.
     #[error("boot {boot}: COMMIT {epoch}, expected epoch {expected}")]
     CommitOutOfSequence {
         /// The boot.
@@ -172,6 +175,14 @@ pub enum Violation {
     UnexplainedFreshStart {
         /// The boot.
         boot: usize,
+    },
+    /// A commit was reported as failed in a boot whose device was given no fault.
+    #[error("boot {boot}: a commit failed on a device without a fault: {line:?}")]
+    FailedCommitWithoutFault {
+        /// The boot.
+        boot: usize,
+        /// The text of the diagnostic line.
+        line: String,
     },
     /// A complete line that is not part of the serial contract.
     #[error("boot {boot}: line outside the serial contract: {line:?}")]
@@ -289,8 +300,9 @@ pub fn check_zero_only_without_commit(boots: &[BootTranscript]) -> Vec<Violation
 /// - at most one boot report, and no `TICK`, `COMMIT` or `HALT` before it;
 /// - between `NO VALID CHECKPOINT` and the first `TICK`, `COMMIT` or `HALT`, the `# `
 ///   lines say `blank` or `damaged` (any letter case), and not both;
-/// - `COMMIT` epochs count up by one from the reported epoch; only after a `# ` line
-///   that starts with [`COMMIT_FAILED`] may the next `COMMIT` skip epochs;
+/// - `COMMIT` epochs count up by one from the reported epoch; only after `# ` lines
+///   that start with [`COMMIT_FAILED`] may the next `COMMIT` skip epochs, and at most
+///   one epoch for each such line since the last `COMMIT` or the boot report;
 /// - no `# ` line starts with [`PANIC`];
 /// - the machine leaves by itself only after `HALT`: a boot that the harness did not
 ///   kill ends with that line;
@@ -311,7 +323,7 @@ pub fn check_boot_shape(boots: &[BootTranscript]) -> Vec<Violation> {
             boot,
             reached: None,
             last_commit: None,
-            commit_failed: false,
+            failed_commits: 0,
             fresh_start: None,
         };
         for event in &transcript.events {
@@ -328,8 +340,8 @@ struct BootShape {
     reached: Option<(Epoch, Counter)>,
     /// The epoch of the last `COMMIT`.
     last_commit: Option<Epoch>,
-    /// A commit failed since the last `COMMIT` or the boot report.
-    commit_failed: bool,
+    /// Commits reported as failed since the last `COMMIT` or the boot report.
+    failed_commits: u64,
     /// After `NO VALID CHECKPOINT` and before the boot counts: whether the `# ` lines
     /// said blank, and whether they said damaged.
     fresh_start: Option<(bool, bool)>,
@@ -343,6 +355,7 @@ impl BootShape {
                 if self.reached.is_some() {
                     violations.push(Violation::RepeatedBootReport { boot });
                 }
+                self.failed_commits = 0;
                 if let SerialEvent::Resume { epoch, counter } = event {
                     self.reached = Some((*epoch, *counter));
                 } else {
@@ -352,7 +365,9 @@ impl BootShape {
                 return;
             }
             SerialEvent::Diagnostic(text) => {
-                self.commit_failed |= text.starts_with(COMMIT_FAILED);
+                if text.starts_with(COMMIT_FAILED) {
+                    self.failed_commits = self.failed_commits.saturating_add(1);
+                }
                 if text.starts_with(PANIC) {
                     violations.push(Violation::PanicReported {
                         boot,
@@ -402,9 +417,10 @@ impl BootShape {
         match event {
             SerialEvent::Commit { epoch, .. } => {
                 let expected = Epoch(epoch_reached.0.saturating_add(1));
-                let skipped_after_failure = self.commit_failed && *epoch > expected;
-                self.commit_failed = false;
-                if *epoch != expected && !skipped_after_failure {
+                // Each failed commit may have left one checkpoint to commit past.
+                let furthest = expected.0.saturating_add(self.failed_commits);
+                self.failed_commits = 0;
+                if !(expected.0..=furthest).contains(&epoch.0) {
                     violations.push(Violation::CommitOutOfSequence {
                         boot,
                         epoch: *epoch,
@@ -425,7 +441,30 @@ impl BootShape {
     }
 }
 
-/// Every checker of this module, in the order of the module table.
+/// No boot reports a failed commit: no `# ` line starts with [`COMMIT_FAILED`].
+///
+/// This holds for boots whose checkpoint device was given no fault, and only for those.
+/// Without it a machine that claims failures on a healthy device, and so earns the
+/// skipped epochs that [`check_boot_shape`] allows after one, would pass every kill
+/// schedule.
+#[must_use]
+pub fn check_no_failed_commits(boots: &[BootTranscript]) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    for (boot, transcript) in boots.iter().enumerate() {
+        for line in transcript.diagnostics() {
+            if line.starts_with(COMMIT_FAILED) {
+                violations.push(Violation::FailedCommitWithoutFault {
+                    boot,
+                    line: line.to_owned(),
+                });
+            }
+        }
+    }
+    violations
+}
+
+/// Every checker of this module that holds whatever faults the device was given, in the
+/// order of the module table. [`check_no_failed_commits`] is not among them.
 #[must_use]
 pub fn check_all(boots: &[BootTranscript], options: CheckOptions) -> Vec<Violation> {
     let mut violations = check_resume_bounds(boots, options);
@@ -716,7 +755,7 @@ mod tests {
             commit(6, 10),
             failed.clone(),
             commit(6, 12),
-            failed,
+            failed.clone(),
             commit(5, 14),
         ])];
         assert_eq!(
@@ -739,6 +778,28 @@ mod tests {
                 },
             ]
         );
+        // One failure excuses one epoch: the failed commit left at most one checkpoint.
+        let boots = [boot(&[resume(2, 4), failed.clone(), commit(5, 8)])];
+        assert_eq!(
+            check_boot_shape(&boots),
+            vec![Violation::CommitOutOfSequence {
+                boot: 0,
+                epoch: Epoch(5),
+                expected: Epoch(3),
+            }]
+        );
+        // Two failures in a row excuse two, and no more; and the next commit may also
+        // be for the very epoch that failed.
+        for (epoch, violations) in [(3, 0), (4, 0), (5, 0), (6, 1), (900, 1)] {
+            let boots = [boot(&[
+                resume(2, 4),
+                failed.clone(),
+                tick(6),
+                failed.clone(),
+                commit(epoch, 8),
+            ])];
+            assert_eq!(check_boot_shape(&boots).len(), violations, "COMMIT {epoch}");
+        }
         // Another diagnostic excuses nothing.
         let boots = [boot(&[
             resume(2, 4),
@@ -746,6 +807,26 @@ mod tests {
             commit(4, 8),
         ])];
         assert_eq!(check_boot_shape(&boots).len(), 1);
+    }
+
+    #[test]
+    fn a_failed_commit_is_a_violation_where_no_fault_was_injected() {
+        let line = "COMMIT FAILED epoch 3 counter 6: block device error";
+        let boots = [
+            first_boot(),
+            boot(&[resume(2, 4), tick(6), diagnostic(line), tick(8)]),
+            boot(&[resume(2, 4), diagnostic("no COMMIT FAILED here")]),
+        ];
+        assert_eq!(
+            check_no_failed_commits(&boots),
+            vec![Violation::FailedCommitWithoutFault {
+                boot: 1,
+                line: line.to_owned(),
+            }]
+        );
+        // The checkers that hold under a device fault accept the same boots.
+        assert_eq!(check_all(&boots, ALL), vec![]);
+        assert_eq!(check_no_failed_commits(&[]), vec![]);
     }
 
     #[test]
@@ -975,6 +1056,7 @@ mod tests {
             let boots = correct_history(interval, &runs);
             prop_assert_eq!(check_all(&boots, ALL), vec![]);
             prop_assert_eq!(check_all(&boots, LOWER_ONLY), vec![]);
+            prop_assert_eq!(check_no_failed_commits(&boots), vec![]);
         }
 
         /// A machine that forgets its checkpoint is caught by the lower bound or by the

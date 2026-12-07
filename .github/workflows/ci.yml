@@ -47,6 +47,13 @@ jobs:
       - run: cargo clippy -p tardis-kernel --target x86_64-unknown-none -- -D warnings
       - run: cargo clippy -p tardis-kernel --target x86_64-unknown-none --all-features -- -D warnings
       - run: cargo clippy -p tardis-kernel --lib --tests -- -D warnings
+      # Doc comments: a broken link or a missing doc on a public item is an error.
+      - name: cargo doc (host crates, the kernel for its target)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --no-deps
+          cargo doc --no-deps -p tardis-kernel --target x86_64-unknown-none
       - run: scripts/build-kernel.sh
       # Includes the QEMU rows of the RED table and the cross-host determinism digest.
       - run: cargo test

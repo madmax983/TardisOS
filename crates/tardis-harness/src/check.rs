@@ -1,0 +1,751 @@
+//! The observable properties of Milestone 0, as pure functions over transcripts.
+//!
+//! Each checker takes the boots of one disk image in order and returns every
+//! [`Violation`] it finds; an empty result means the property holds. The checkers judge
+//! only what the kernel printed. They assume nothing damaged the image between boots:
+//! the fault-injection tests assert their expectations directly.
+//!
+//! | Checker | Property |
+//! |---|---|
+//! | [`check_resume_bounds`] | A `RESUME` is at or after the last `COMMIT` seen, and at most the last `TICK` seen |
+//! | [`check_epochs_monotone`] | The epochs reported at boot never go backward |
+//! | [`check_zero_only_without_commit`] | `NO VALID CHECKPOINT` appears only while no commit was acknowledged |
+//! | [`check_boot_shape`] | Each boot reports once, before it counts, and its commits follow the report |
+use tardis_slot::Epoch;
+
+use crate::serial::{Counter, SerialEvent};
+use crate::session::BootTranscript;
+
+/// The one switch for the upper bound of [`check_resume_bounds`].
+///
+/// The bound assumes that no serial output is lost when QEMU is killed. The design
+/// allows dropping it if it proves flaky: set this to `false`.
+pub const CHECK_UPPER_BOUND: bool = true;
+
+/// Which bounds [`check_resume_bounds`] applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckOptions {
+    /// Whether a `RESUME` counter must be at most the last `TICK` seen.
+    pub upper_bound: bool,
+}
+
+impl Default for CheckOptions {
+    /// Follows [`CHECK_UPPER_BOUND`].
+    fn default() -> Self {
+        Self {
+            upper_bound: CHECK_UPPER_BOUND,
+        }
+    }
+}
+
+/// One way a sequence of boots breaks a property. `boot` counts boots from 0.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Violation {
+    /// Work the kernel acknowledged was lost.
+    #[error(
+        "boot {boot}: RESUME {epoch} {counter} is behind the last acknowledged \
+         COMMIT {committed_epoch} {committed_counter}"
+    )]
+    ResumeBehindCommit {
+        /// The boot that resumed.
+        boot: usize,
+        /// The epoch it resumed at.
+        epoch: Epoch,
+        /// The counter it resumed at.
+        counter: Counter,
+        /// The epoch of the last `COMMIT` seen before.
+        committed_epoch: Epoch,
+        /// The counter of the last `COMMIT` seen before.
+        committed_counter: Counter,
+    },
+    /// The kernel resumed with a counter the task never reported.
+    #[error("boot {boot}: RESUME counter {counter} is ahead of the last TICK seen, {last_tick:?}")]
+    ResumeAheadOfTick {
+        /// The boot that resumed.
+        boot: usize,
+        /// The counter it resumed at.
+        counter: Counter,
+        /// The last `TICK` seen before, if any.
+        last_tick: Option<Counter>,
+    },
+    /// The epoch reported at boot went backward.
+    #[error("boot {boot}: epoch {epoch} at boot is behind epoch {previous} of an earlier boot")]
+    EpochRegressed {
+        /// The boot that reported the lower epoch.
+        boot: usize,
+        /// The epoch it reported; 0 for `NO VALID CHECKPOINT`.
+        epoch: Epoch,
+        /// The highest epoch reported by an earlier boot.
+        previous: Epoch,
+    },
+    /// A fresh start although a commit had been acknowledged.
+    #[error(
+        "boot {boot}: NO VALID CHECKPOINT although COMMIT {committed_epoch} \
+         {committed_counter} was acknowledged"
+    )]
+    ResetAfterCommit {
+        /// The boot that started fresh.
+        boot: usize,
+        /// The epoch of the last `COMMIT` seen before.
+        committed_epoch: Epoch,
+        /// The counter of the last `COMMIT` seen before.
+        committed_counter: Counter,
+    },
+    /// More than one `RESUME` or `NO VALID CHECKPOINT` in one boot.
+    #[error("boot {boot}: more than one boot report")]
+    RepeatedBootReport {
+        /// The boot.
+        boot: usize,
+    },
+    /// A `TICK`, `COMMIT` or `HALT` before the boot report.
+    #[error("boot {boot}: `{event}` before RESUME or NO VALID CHECKPOINT")]
+    EventBeforeBootReport {
+        /// The boot.
+        boot: usize,
+        /// The early event.
+        event: SerialEvent,
+    },
+    /// A `COMMIT` whose epoch is not the one after the previous epoch of the boot.
+    #[error("boot {boot}: COMMIT {epoch}, expected epoch {expected}")]
+    CommitOutOfSequence {
+        /// The boot.
+        boot: usize,
+        /// The epoch printed.
+        epoch: Epoch,
+        /// The epoch that follows the boot report or the previous commit.
+        expected: Epoch,
+    },
+    /// A `COMMIT` or `TICK` whose counter is behind an earlier one of the same boot.
+    #[error("boot {boot}: `{event}` goes back from counter {previous}")]
+    CounterWentBack {
+        /// The boot.
+        boot: usize,
+        /// The event with the lower counter.
+        event: SerialEvent,
+        /// The counter reached before it.
+        previous: Counter,
+    },
+    /// A `HALT` for an epoch other than the last one committed.
+    #[error("boot {boot}: HALT {epoch} does not follow COMMIT {epoch}")]
+    HaltWithoutCommit {
+        /// The boot.
+        boot: usize,
+        /// The epoch of the `HALT`.
+        epoch: Epoch,
+    },
+    /// A complete line that is not part of the serial contract.
+    #[error("boot {boot}: line outside the serial contract: {line:?}")]
+    GarbageLine {
+        /// The boot.
+        boot: usize,
+        /// The line, lossily decoded.
+        line: String,
+    },
+}
+
+/// The last `COMMIT` and the last `TICK` seen in the boots before the current one.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
+    commit: Option<(Epoch, Counter)>,
+    tick: Option<Counter>,
+}
+
+impl Seen {
+    fn record(&mut self, boot: &BootTranscript) {
+        for event in &boot.events {
+            match event {
+                SerialEvent::Commit { epoch, counter } => self.commit = Some((*epoch, *counter)),
+                SerialEvent::Tick(counter) => self.tick = Some(*counter),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The counter resumes at or after the last commit the kernel acknowledged, and (with
+/// [`CheckOptions::upper_bound`]) at most at the last `TICK` seen.
+///
+/// "Seen" means printed in an earlier boot. The lower bound covers the epoch as well as
+/// the counter. A boot that was killed before its report is skipped.
+#[must_use]
+pub fn check_resume_bounds(boots: &[BootTranscript], options: CheckOptions) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    let mut seen = Seen::default();
+    for (boot, transcript) in boots.iter().enumerate() {
+        if let Some(SerialEvent::Resume { epoch, counter }) = transcript.boot_report() {
+            if let Some((committed_epoch, committed_counter)) = seen.commit {
+                if *epoch < committed_epoch || *counter < committed_counter {
+                    violations.push(Violation::ResumeBehindCommit {
+                        boot,
+                        epoch: *epoch,
+                        counter: *counter,
+                        committed_epoch,
+                        committed_counter,
+                    });
+                }
+            }
+            if options.upper_bound && seen.tick.is_none_or(|tick| *counter > tick) {
+                violations.push(Violation::ResumeAheadOfTick {
+                    boot,
+                    counter: *counter,
+                    last_tick: seen.tick,
+                });
+            }
+        }
+        seen.record(transcript);
+    }
+    violations
+}
+
+/// The epochs reported at boot are non-decreasing from boot to boot.
+///
+/// `NO VALID CHECKPOINT` counts as epoch 0. A boot that was killed before its report is
+/// skipped.
+#[must_use]
+pub fn check_epochs_monotone(boots: &[BootTranscript]) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    let mut previous = Epoch(0);
+    for (boot, transcript) in boots.iter().enumerate() {
+        let epoch = match transcript.boot_report() {
+            Some(SerialEvent::Resume { epoch, .. }) => *epoch,
+            Some(_) => Epoch(0),
+            None => continue,
+        };
+        if epoch < previous {
+            violations.push(Violation::EpochRegressed {
+                boot,
+                epoch,
+                previous,
+            });
+        }
+        previous = previous.max(epoch);
+    }
+    violations
+}
+
+/// The counter resets to zero only when no commit was ever acknowledged: a boot prints
+/// `NO VALID CHECKPOINT` only if no earlier boot printed a `COMMIT`.
+#[must_use]
+pub fn check_zero_only_without_commit(boots: &[BootTranscript]) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    let mut seen = Seen::default();
+    for (boot, transcript) in boots.iter().enumerate() {
+        if let (Some(SerialEvent::NoValidCheckpoint), Some((committed_epoch, committed_counter))) =
+            (transcript.boot_report(), seen.commit)
+        {
+            violations.push(Violation::ResetAfterCommit {
+                boot,
+                committed_epoch,
+                committed_counter,
+            });
+        }
+        seen.record(transcript);
+    }
+    violations
+}
+
+/// Each boot is well formed on its own:
+///
+/// - at most one boot report, and no `TICK`, `COMMIT` or `HALT` before it;
+/// - `COMMIT` epochs count up by one from the reported epoch;
+/// - `TICK` and `COMMIT` counters never go back, starting from the reported counter;
+/// - a `HALT` names the epoch of the last `COMMIT`;
+/// - no complete line outside the serial contract. A line cut by the kill is not a
+///   complete line and is not judged.
+#[must_use]
+pub fn check_boot_shape(boots: &[BootTranscript]) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    for (boot, transcript) in boots.iter().enumerate() {
+        // The epoch and counter the boot has reached; `None` before the boot report.
+        let mut reached: Option<(Epoch, Counter)> = None;
+        let mut last_commit = None;
+        for event in &transcript.events {
+            let counter_of_event = match event {
+                SerialEvent::Resume { epoch, counter } => {
+                    if reached.is_some() {
+                        violations.push(Violation::RepeatedBootReport { boot });
+                    }
+                    reached = Some((*epoch, *counter));
+                    continue;
+                }
+                SerialEvent::NoValidCheckpoint => {
+                    if reached.is_some() {
+                        violations.push(Violation::RepeatedBootReport { boot });
+                    }
+                    reached = Some((Epoch(0), Counter(0)));
+                    continue;
+                }
+                SerialEvent::Diagnostic(_) => continue,
+                SerialEvent::Garbage(line) => {
+                    violations.push(Violation::GarbageLine {
+                        boot,
+                        line: String::from_utf8_lossy(line).into_owned(),
+                    });
+                    continue;
+                }
+                SerialEvent::Tick(counter) | SerialEvent::Commit { counter, .. } => Some(*counter),
+                SerialEvent::Halt(_) => None,
+            };
+            let Some((epoch_reached, counter_reached)) = reached.as_mut() else {
+                violations.push(Violation::EventBeforeBootReport {
+                    boot,
+                    event: event.clone(),
+                });
+                continue;
+            };
+            if let Some(counter) = counter_of_event {
+                if counter < *counter_reached {
+                    violations.push(Violation::CounterWentBack {
+                        boot,
+                        event: event.clone(),
+                        previous: *counter_reached,
+                    });
+                }
+                *counter_reached = counter;
+            }
+            match event {
+                SerialEvent::Commit { epoch, .. } => {
+                    let expected = Epoch(epoch_reached.0.saturating_add(1));
+                    if *epoch != expected {
+                        violations.push(Violation::CommitOutOfSequence {
+                            boot,
+                            epoch: *epoch,
+                            expected,
+                        });
+                    }
+                    *epoch_reached = *epoch;
+                    last_commit = Some(*epoch);
+                }
+                SerialEvent::Halt(epoch) if last_commit != Some(*epoch) => {
+                    violations.push(Violation::HaltWithoutCommit {
+                        boot,
+                        epoch: *epoch,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    violations
+}
+
+/// Every checker of this module, in the order of the module table.
+#[must_use]
+pub fn check_all(boots: &[BootTranscript], options: CheckOptions) -> Vec<Violation> {
+    let mut violations = check_resume_bounds(boots, options);
+    violations.extend(check_epochs_monotone(boots));
+    violations.extend(check_zero_only_without_commit(boots));
+    violations.extend(check_boot_shape(boots));
+    violations
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::session::BootEnd;
+
+    const ALL: CheckOptions = CheckOptions { upper_bound: true };
+    const LOWER_ONLY: CheckOptions = CheckOptions { upper_bound: false };
+
+    const fn tick(counter: u64) -> SerialEvent {
+        SerialEvent::Tick(Counter(counter))
+    }
+
+    const fn commit(epoch: u64, counter: u64) -> SerialEvent {
+        SerialEvent::Commit {
+            epoch: Epoch(epoch),
+            counter: Counter(counter),
+        }
+    }
+
+    const fn resume(epoch: u64, counter: u64) -> SerialEvent {
+        SerialEvent::Resume {
+            epoch: Epoch(epoch),
+            counter: Counter(counter),
+        }
+    }
+
+    const FRESH: SerialEvent = SerialEvent::NoValidCheckpoint;
+
+    fn boot(events: &[SerialEvent]) -> BootTranscript {
+        BootTranscript {
+            events: events.to_vec(),
+            tail: Vec::new(),
+            end: BootEnd::Killed,
+            stderr: String::new(),
+        }
+    }
+
+    /// A first boot that counts to 4 and commits epoch 1 at 2 and epoch 2 at 4.
+    fn first_boot() -> BootTranscript {
+        boot(&[
+            FRESH,
+            tick(1),
+            tick(2),
+            commit(1, 2),
+            tick(3),
+            tick(4),
+            commit(2, 4),
+            tick(5),
+        ])
+    }
+
+    #[test]
+    fn the_default_options_follow_the_switch() {
+        assert_eq!(CheckOptions::default().upper_bound, CHECK_UPPER_BOUND);
+        // The upper bound is on unless it proved flaky.
+        const { assert!(CHECK_UPPER_BOUND) };
+    }
+
+    #[test]
+    fn a_healthy_history_has_no_violations() {
+        let boots = [
+            first_boot(),
+            boot(&[resume(2, 4), tick(5), tick(6), commit(3, 6), tick(7)]),
+            // Killed before its report.
+            boot(&[]),
+            // The commit of epoch 4 was durable but its acknowledgement was cut off.
+            boot(&[resume(4, 7), tick(8)]),
+            boot(&[resume(4, 7)]),
+        ];
+        assert_eq!(check_all(&boots, ALL), vec![]);
+    }
+
+    #[test]
+    fn no_boots_and_unreported_boots_are_fine() {
+        assert_eq!(check_all(&[], ALL), vec![]);
+        assert_eq!(check_all(&[boot(&[]), boot(&[])], ALL), vec![]);
+    }
+
+    #[test]
+    fn a_resume_behind_the_acknowledged_commit_is_lost_work() {
+        let boots = [first_boot(), boot(&[resume(1, 2)])];
+        assert_eq!(
+            check_resume_bounds(&boots, ALL),
+            vec![Violation::ResumeBehindCommit {
+                boot: 1,
+                epoch: Epoch(1),
+                counter: Counter(2),
+                committed_epoch: Epoch(2),
+                committed_counter: Counter(4),
+            }]
+        );
+        // The same epoch with a lower counter is a blend, and is caught too.
+        let boots = [first_boot(), boot(&[resume(2, 3)])];
+        assert_eq!(check_resume_bounds(&boots, ALL).len(), 1);
+        // And a lower epoch with a plausible counter.
+        let boots = [first_boot(), boot(&[resume(1, 4)])];
+        assert_eq!(check_resume_bounds(&boots, LOWER_ONLY).len(), 1);
+    }
+
+    #[test]
+    fn a_resume_ahead_of_every_tick_is_invented() {
+        let boots = [first_boot(), boot(&[resume(3, 6)])];
+        assert_eq!(
+            check_resume_bounds(&boots, ALL),
+            vec![Violation::ResumeAheadOfTick {
+                boot: 1,
+                counter: Counter(6),
+                last_tick: Some(Counter(5)),
+            }]
+        );
+        assert_eq!(check_resume_bounds(&boots, LOWER_ONLY), vec![]);
+
+        // A resume although no TICK was ever seen.
+        let boots = [boot(&[]), boot(&[resume(1, 1)])];
+        assert_eq!(
+            check_resume_bounds(&boots, ALL),
+            vec![Violation::ResumeAheadOfTick {
+                boot: 1,
+                counter: Counter(1),
+                last_tick: None,
+            }]
+        );
+        assert_eq!(check_resume_bounds(&boots, LOWER_ONLY), vec![]);
+    }
+
+    #[test]
+    fn the_last_tick_is_the_most_recent_one() {
+        // The second boot resumed at 4 and was killed after TICK 5; the third boot may
+        // resume at most at 5, although the first boot once printed TICK 9.
+        let mut first = first_boot();
+        first.events.extend([tick(6), tick(7), tick(8), tick(9)]);
+        let boots = [first, boot(&[resume(2, 4), tick(5)]), boot(&[resume(3, 9)])];
+        assert_eq!(check_resume_bounds(&boots, ALL).len(), 1);
+    }
+
+    #[test]
+    fn epochs_must_not_go_backward() {
+        let boots = [
+            first_boot(),
+            boot(&[resume(2, 4)]),
+            boot(&[]),
+            boot(&[resume(1, 2)]),
+            boot(&[FRESH]),
+            boot(&[resume(2, 4)]),
+        ];
+        assert_eq!(
+            check_epochs_monotone(&boots),
+            vec![
+                Violation::EpochRegressed {
+                    boot: 3,
+                    epoch: Epoch(1),
+                    previous: Epoch(2),
+                },
+                Violation::EpochRegressed {
+                    boot: 4,
+                    epoch: Epoch(0),
+                    previous: Epoch(2),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fresh_start_after_a_commit_is_a_silent_reset() {
+        let boots = [first_boot(), boot(&[FRESH, tick(1)])];
+        assert_eq!(
+            check_zero_only_without_commit(&boots),
+            vec![Violation::ResetAfterCommit {
+                boot: 1,
+                committed_epoch: Epoch(2),
+                committed_counter: Counter(4),
+            }]
+        );
+    }
+
+    #[test]
+    fn fresh_starts_before_any_commit_are_legitimate() {
+        let boots = [
+            boot(&[FRESH, tick(1)]),
+            boot(&[FRESH, tick(1), tick(2)]),
+            boot(&[]),
+            boot(&[FRESH]),
+        ];
+        assert_eq!(check_all(&boots, ALL), vec![]);
+    }
+
+    #[test]
+    fn a_boot_reports_once_and_first() {
+        let boots = [boot(&[tick(1), FRESH, FRESH, resume(1, 1)])];
+        assert_eq!(
+            check_boot_shape(&boots),
+            vec![
+                Violation::EventBeforeBootReport {
+                    boot: 0,
+                    event: tick(1),
+                },
+                Violation::RepeatedBootReport { boot: 0 },
+                Violation::RepeatedBootReport { boot: 0 },
+            ]
+        );
+        let early = [boot(&[commit(1, 1)]), boot(&[SerialEvent::Halt(Epoch(1))])];
+        assert_eq!(check_boot_shape(&early).len(), 2);
+    }
+
+    #[test]
+    fn commits_count_up_by_one_from_the_report() {
+        let boots = [
+            boot(&[FRESH, tick(1), commit(2, 1)]),
+            boot(&[resume(2, 1), commit(3, 1), commit(3, 1), commit(5, 1)]),
+        ];
+        assert_eq!(
+            check_boot_shape(&boots),
+            vec![
+                Violation::CommitOutOfSequence {
+                    boot: 0,
+                    epoch: Epoch(2),
+                    expected: Epoch(1),
+                },
+                Violation::CommitOutOfSequence {
+                    boot: 1,
+                    epoch: Epoch(3),
+                    expected: Epoch(4),
+                },
+                Violation::CommitOutOfSequence {
+                    boot: 1,
+                    epoch: Epoch(5),
+                    expected: Epoch(4),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn counters_do_not_go_back_within_a_boot() {
+        let boots = [boot(&[resume(1, 10), tick(9), tick(12), commit(2, 11)])];
+        assert_eq!(
+            check_boot_shape(&boots),
+            vec![
+                Violation::CounterWentBack {
+                    boot: 0,
+                    event: tick(9),
+                    previous: Counter(10),
+                },
+                Violation::CounterWentBack {
+                    boot: 0,
+                    event: commit(2, 11),
+                    previous: Counter(12),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_halt_follows_the_commit_of_its_epoch() {
+        let halt = SerialEvent::Halt(Epoch(1));
+        assert_eq!(
+            check_boot_shape(&[boot(&[FRESH, tick(1), commit(1, 1), halt.clone()])]),
+            vec![]
+        );
+        assert_eq!(
+            check_boot_shape(&[boot(&[FRESH, halt])]),
+            vec![Violation::HaltWithoutCommit {
+                boot: 0,
+                epoch: Epoch(1),
+            }]
+        );
+    }
+
+    #[test]
+    fn complete_garbage_lines_are_reported_and_cut_lines_are_not() {
+        let mut cut = boot(&[
+            FRESH,
+            SerialEvent::Diagnostic("device looked blank".to_owned()),
+            SerialEvent::Garbage(b"K 91".to_vec()),
+        ]);
+        cut.tail = b"TICK 1".to_vec();
+        assert_eq!(
+            check_boot_shape(&[cut]),
+            vec![Violation::GarbageLine {
+                boot: 0,
+                line: "K 91".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn violations_read_as_sentences() {
+        let text = Violation::ResumeBehindCommit {
+            boot: 2,
+            epoch: Epoch(1),
+            counter: Counter(2),
+            committed_epoch: Epoch(2),
+            committed_counter: Counter(4),
+        }
+        .to_string();
+        assert_eq!(
+            text,
+            "boot 2: RESUME 1 2 is behind the last acknowledged COMMIT 2 4"
+        );
+        let text = Violation::EventBeforeBootReport {
+            boot: 0,
+            event: tick(3),
+        }
+        .to_string();
+        assert_eq!(
+            text,
+            "boot 0: `TICK 3` before RESUME or NO VALID CHECKPOINT"
+        );
+    }
+
+    /// What a kill does to one boot of a correct machine.
+    #[derive(Clone, Copy, Debug)]
+    struct Run {
+        /// Ticks the task counts in this boot.
+        ticks: u64,
+        /// Whether the kernel ran at all before the kill.
+        reported: bool,
+        /// Whether the acknowledgement of the last commit was printed before the kill.
+        acknowledged: bool,
+    }
+
+    fn runs() -> impl Strategy<Value = Vec<Run>> {
+        proptest::collection::vec(
+            (0u64..12, any::<bool>(), any::<bool>()).prop_map(|(ticks, reported, acknowledged)| {
+                Run {
+                    ticks,
+                    reported,
+                    acknowledged,
+                }
+            }),
+            1..8,
+        )
+    }
+
+    /// The transcripts of a correct machine that commits every `interval` ticks, under
+    /// the given kills. A commit is durable before its acknowledgement is printed.
+    fn correct_history(interval: u64, runs: &[Run]) -> Vec<BootTranscript> {
+        let (mut epoch, mut durable) = (0, 0);
+        let mut boots = Vec::new();
+        for run in runs {
+            let mut events = Vec::new();
+            if !run.reported {
+                // Killed in the firmware or the bootloader: the kernel never ran.
+                boots.push(boot(&events));
+                continue;
+            }
+            events.push(if epoch == 0 {
+                FRESH
+            } else {
+                resume(epoch, durable)
+            });
+            let mut counter = durable;
+            for step in 1..=run.ticks {
+                counter += 1;
+                events.push(tick(counter));
+                if step % interval == 0 {
+                    epoch += 1;
+                    durable = counter;
+                    let last = step + interval > run.ticks;
+                    if run.acknowledged || !last {
+                        events.push(commit(epoch, counter));
+                    }
+                }
+            }
+            boots.push(boot(&events));
+        }
+        boots
+    }
+
+    proptest! {
+        /// No checker has a false positive on a correct machine, wherever it is killed.
+        #[test]
+        fn a_correct_machine_never_violates(interval in 1u64..5, runs in runs()) {
+            let boots = correct_history(interval, &runs);
+            prop_assert_eq!(check_all(&boots, ALL), vec![]);
+            prop_assert_eq!(check_all(&boots, LOWER_ONLY), vec![]);
+        }
+
+        /// A machine that forgets its checkpoint is caught by the lower bound or by the
+        /// reset check as soon as a commit was acknowledged before the faulty boot.
+        #[test]
+        fn a_forgetful_machine_is_caught(
+            interval in 1u64..5,
+            runs in runs(),
+            at in any::<prop::sample::Index>(),
+            reset in any::<bool>(),
+        ) {
+            let mut boots = correct_history(interval, &runs);
+            let faulty = at.index(boots.len());
+            let acknowledged = boots[..faulty]
+                .iter()
+                .flat_map(|b| &b.events)
+                .any(|e| matches!(e, SerialEvent::Commit { .. }));
+            let Some(report) = boots[faulty].events.first_mut().filter(|e| e.is_boot_report())
+            else {
+                return Ok(());
+            };
+            prop_assume!(acknowledged);
+            *report = if reset { FRESH } else { resume(0, 0) };
+            let violations = check_all(&boots, LOWER_ONLY);
+            prop_assert!(violations.iter().any(|v| matches!(
+                v,
+                Violation::ResumeBehindCommit { boot, .. } | Violation::ResetAfterCommit { boot, .. }
+                    if *boot == faulty
+            )), "{violations:?}");
+        }
+    }
+}

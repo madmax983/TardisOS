@@ -456,7 +456,5 @@ Beyond the assumptions in `crates/tardis-slot/src/axioms.rs`:
   need a fix on the first run. Every command it runs was run by hand in that container.
   Its first run is also the second host of the determinism test, through
   `determinism::golden`.
-- The 1,000 kill schedules of the definition of done. Runs of a hundred and more have
-  passed; the full run and its log are still to be made.
 - The decoder fuzz targets have run for seconds at a time, not for the hour the
   definition of done asks for.

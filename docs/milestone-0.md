@@ -336,7 +336,7 @@ Milestone 0 is done when every box below is ticked, with no TODO, FIXME or stub 
 - [ ] The Verus slot model verifies, with lemmas 1 to 7 proved and no `assume`
 - [ ] The three trusted assumptions are written as explicit axioms in one file
 - [ ] Every test in the RED table exists and passes
-- [ ] The kill-anywhere property has run at least 1,000 kill schedules without a failure
+- [x] The kill-anywhere property has run at least 1,000 kill schedules without a failure (`docs/evidence/kill-schedules-1000.log`: 1,000 schedules with distinct seeds, no failure; 1,986 kills, 328 inside a commit before its commit point, 65 after it and before the acknowledgement)
 - [ ] The determinism test passes on two separate hosts
 - [ ] The decoder fuzz target has run for an hour with no findings
 - [ ] Host crates meet the coverage floor, and CI is green end to end

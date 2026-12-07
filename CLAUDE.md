@@ -29,6 +29,9 @@ in ring 0.
   kernel's `build.rs` and `scripts/make-disk.sh`. A blank image is all zeros.
 - The QEMU command line is in `crates/tardis-harness/src/qemu.rs` and pinned by a unit
   test there. The determinism flags come from the ADR; do not change them casually.
+- Only a commit writes the checkpoint disk. `-boot strict=on` with a boot index on the
+  CD-ROM alone keeps the disk away from SeaBIOS and Limine (Limine writes sector 0 of
+  every BIOS disk). `writes::only_commits_write_the_image` pins it with a write log.
 - Test knob: `fw_cfg` item `opt/tardis/halt_after_epoch`. The kernel halts after the
   first acknowledged commit whose epoch is the knob's or later (a failed commit can
   make `COMMIT` skip the knob's epoch). It must never influence checkpoint bytes.

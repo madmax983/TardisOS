@@ -74,8 +74,9 @@ scripts/make-disk.sh /tmp/slots.img
 qemu-system-x86_64 -accel tcg -smp 1 -cpu qemu64 \
   -icount shift=0,sleep=off,align=off -rtc base=2026-01-01T00:00:00,clock=vm \
   -nodefaults -display none -no-reboot -machine pc -m 128M -vga std \
-  -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -boot d \
-  -drive file=target/tardis/tardis.iso,format=raw,if=ide,index=2,media=cdrom,readonly=on \
+  -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -boot strict=on \
+  -drive file=target/tardis/tardis.iso,format=raw,if=none,id=cd0,media=cdrom,readonly=on \
+  -device ide-cd,drive=cd0,bus=ide.1,unit=0,bootindex=0 \
   -drive file=/tmp/slots.img,format=raw,if=none,id=disk0,cache=writethrough \
   -device virtio-blk-pci,drive=disk0
 ```
@@ -280,9 +281,10 @@ sequenceDiagram
   epoch, which was never acknowledged, and `commit_exec` refuses that epoch number from
   then on. At the next stop the kernel runs `recover_exec`, prints `# DEVICE holds epoch
   <e> ...` if it finds a later epoch than it acknowledged, and commits the epoch after
-  it. Seen with `blkdebug` failing only the third flush of a boot that resumed at
-  epoch 2: `# COMMIT FAILED epoch 3 ...`, then `COMMIT 4`, `COMMIT 5`. Failing the first
-  or second flush instead gives `# COMMIT FAILED epoch 3 ...`, then `COMMIT 3`. The
+  it. Seen with `blkdebug` failing only the final flush of the first commit of a boot
+  that resumed at epoch 2: `# COMMIT FAILED epoch 3 ...`, then `COMMIT 4`, `COMMIT 5`.
+  Failing the flush after the payload instead gives `# COMMIT FAILED epoch 3 ...`, then
+  `COMMIT 3`. The
   first version retried the same number and never committed again until a reboot.
 
 
@@ -338,10 +340,11 @@ flush is an `fdatasync` (ADR 0001, decision 3).
   reset and fails every later request, because the driver no longer knows what the
   device will do with its buffers.
 
-Checked with `strace` on QEMU during one commit to a blank disk: the nine payload
-`pwrite`s (sectors 1 to 9), `fdatasync`, the header `pwrite` (sector 0), `fdatasync`.
-No `fdatasync` was seen for the commit's first flush request; the device had no
-unsynced write at that point.
+Checked with `strace` on QEMU during one boot from a blank disk through one commit: the
+41 payload `pwrite`s (sectors 1 to 41), `fdatasync`, the header `pwrite` (sector 0),
+`fdatasync`, and nothing else on the image. No `fdatasync` was seen for the commit's
+first flush request; the device had no unsynced write at that point, and QEMU answers
+such a flush without passing it on.
 
 ## Features
 
@@ -403,15 +406,18 @@ arithmetic.
 
 ## Surprises
 
-- **Limine rewrites sector 0 of the checkpoint disk at every boot.** Before the kernel
-  runs, the BIOS-stage bootloader reads LBA 0 of each BIOS disk and writes the same bytes
-  back (seen with `strace`: reads of offset 0, then a `pwrite` of the identical 512 bytes
-  at offset 0 and an `fdatasync`; it also happens with an ISO whose kernel file is missing). Sector 0 is
-  slot A's header. The bytes do not change, so under a QEMU kill this is harmless, and
-  the determinism test is not affected. On real hardware a power cut during that rewrite
-  could damage slot A's header outside any commit, which the crash model ("a crash only
-  damages sectors that were being written" by a commit) does not cover. Out of scope for
-  Milestone 0 (QEMU only), recorded for the lead.
+- **Limine writes sector 0 of every BIOS disk, so the checkpoint disk must not be one.**
+  The BIOS stage of Limine reads LBA 0 of each disk the firmware offers through int 13h
+  and writes the same bytes back, to tell optical drives (where the write fails) from
+  others (`disk_create_index` in `common/drivers/disk.s2.c`; no configuration option
+  turns it off). Sector 0 of the checkpoint disk is slot A's header: a write to a slot
+  outside any commit, which the crash model does not contain. The QEMU command line
+  therefore keeps the disk away from the firmware: with `-boot strict=on` SeaBIOS sets
+  up only devices that have a boot index, which is the CD-ROM alone, and the kernel's
+  driver is the first code to touch the virtio-blk device. `strace` shows no write to
+  the image before the first commit, and the harness pins it
+  (`writes::only_commits_write_the_image`). Running the ISO with the checkpoint disk
+  as a BIOS disk (plain `-boot d`, or a boot index on the disk) brings the write back.
 - **`TICK` lines come in groups**, one per checkpoint interval, because the kernel
   prints them at each stop. With a very long interval (N near its maximum is about
   eight seconds of host time) the serial line is silent in between, and the ring keeps

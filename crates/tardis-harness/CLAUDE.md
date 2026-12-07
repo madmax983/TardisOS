@@ -40,13 +40,24 @@ the map from RED table rows to tests.
   or `RefCell`, and async code runs through `scenarios::block_on`, so such tests are
   plain `#[test]`s, not `#[tokio::test]`s.
 - `-nodefaults` removes the default CD-ROM drive; the ISO is attached with
-  `-drive if=ide,index=2,media=cdrom`. It also removes the serial port and the VGA card,
-  which the command line adds back.
+  `-drive if=none,id=cd0,media=cdrom` and `-device ide-cd,...,bootindex=0`. It also
+  removes the serial port and the VGA card, which the command line adds back.
+- `-boot strict=on` and the boot index on the CD-ROM alone keep the checkpoint disk out
+  of the firmware's hands: SeaBIOS skips a virtio-blk device that is not in the boot
+  order, so Limine never sees it and cannot write its sector 0. Removing either brings
+  that write back; `writes::only_commits_write_the_image` fails then.
+- A write that puts back the bytes it found is invisible in the image. The write log
+  (`BootRequest::with_write_log`, QEMU's `blklogwrites`) shows it. It cannot be combined
+  with a `DiskFault`.
 - QEMU option lists split at commas; a comma in a path is doubled (`escape_commas`).
 - Changing `random_plan` changes which schedule a seed names. A log written before the
   change then records other schedules under the same seeds; start a new log.
-- `blkdebug` counts flushes with its state, which starts at 1. The firmware and Limine
-  issue no guest flush, so the n-th flush of a boot is the kernel's n-th.
+- `blkdebug` counts the flushes that reach the image with its state, which starts at 1.
+  QEMU answers a flush itself when nothing was written since the last one, so the flush
+  a commit asks for before its first write is not counted on a healthy device: flush 1
+  of a boot is the one after the first commit's payload, flush 2 its final flush. (When
+  Limine still wrote sector 0, the flush QEMU made for that write was flush 1 and the
+  final flush was 3.) The model machine counts the same way.
 - A `SIGKILL` of QEMU cannot lose a completed write (the host page cache survives), so
   these tests cannot detect a missing flush and rarely produce a torn sector. Those
   faults belong to the simulated device in `crates/tardis-slot/tests/slot`.

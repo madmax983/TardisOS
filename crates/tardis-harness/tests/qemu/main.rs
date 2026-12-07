@@ -203,6 +203,18 @@ mod fault {
     }
 }
 
+mod writes {
+    use super::*;
+
+    /// RED table: writes outside a commit. Neither the firmware nor the bootloader
+    /// writes the checkpoint device, and a commit writes only its target slot.
+    #[tokio::test]
+    async fn only_commits_write_the_image() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::only_commits_write_the_image(&rig, dir.path()).await);
+    }
+}
+
 mod determinism {
     use super::*;
 

@@ -101,15 +101,20 @@ fn escape_commas(path: &Path) -> OsString {
 /// returns an error needs a device that fails on purpose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiskFault {
-    /// Every flush of the guest fails with an I/O error. Reads and writes succeed.
+    /// Every flush that reaches the image fails with an I/O error. Reads and writes
+    /// succeed.
     FlushFails,
-    /// Only the n-th flush of the boot fails with an I/O error; 1 is the first. Every
-    /// other request succeeds, so the device is healthy again right after.
+    /// Only the n-th flush that reaches the image in this boot fails with an I/O error;
+    /// 1 is the first. Every other request succeeds, so the device is healthy again
+    /// right after.
     ///
-    /// A commit on a device whose last commit succeeded is three flushes: one before
-    /// the first write, one after the payload, and the final one after the header. So
-    /// 3 fails the final flush of the first commit of the boot, when the header is
-    /// already on the device.
+    /// QEMU answers a flush itself, without asking the image, when nothing was written
+    /// since the last flush that succeeded or since the image was opened. A commit asks
+    /// for three flushes: one before its first write, one after the payload, and the
+    /// final one after the header. On a device whose last commit succeeded the first
+    /// of them has nothing to flush, so two reach the image: 1 fails the flush after
+    /// the payload of the first commit of the boot, and 2 fails its final flush, when
+    /// the header is already on the device.
     FlushFailsOnce(NonZeroU32),
 }
 
@@ -130,8 +135,8 @@ impl DiskFault {
     /// The `blkdebug` configuration that injects the fault.
     ///
     /// For [`DiskFault::FlushFailsOnce`] the configuration counts flushes with the
-    /// state of `blkdebug`: the state starts at 1, every flush moves it up by one, and
-    /// the error is injected in the state of the n-th flush.
+    /// state of `blkdebug`: the state starts at 1, every flush that reaches the image
+    /// moves it up by one, and the error is injected in the state of the n-th flush.
     #[must_use]
     pub fn blkdebug_config(self) -> String {
         let mut text = format!("{FAULT_MARKER}{}\n", self.name());
@@ -171,7 +176,8 @@ impl DiskFault {
         (fault.blkdebug_config() == text).then_some(fault)
     }
 
-    /// Whether the `flush`-th flush of a boot fails; 1 is the first.
+    /// Whether the `flush`-th flush that reaches the image in a boot fails; 1 is the
+    /// first.
     #[must_use]
     pub const fn fails_flush(self, flush: u64) -> bool {
         match self {
@@ -210,6 +216,7 @@ pub struct QemuConfig {
     halt_after_epoch: Option<Epoch>,
     qmp_socket: Option<PathBuf>,
     disk_fault: Option<DiskFault>,
+    write_log: Option<PathBuf>,
     env: Vec<(OsString, OsString)>,
 }
 
@@ -225,6 +232,7 @@ impl QemuConfig {
             halt_after_epoch: None,
             qmp_socket: None,
             disk_fault: None,
+            write_log: None,
             env: Vec::new(),
         }
     }
@@ -247,6 +255,17 @@ impl QemuConfig {
         let mut path = self.disk.clone().into_os_string();
         path.push(".blkdebug");
         PathBuf::from(path)
+    }
+
+    /// Records every write and flush request that reaches the image in a file at `log`,
+    /// for [`crate::writelog::read_write_log`]. `None` records nothing.
+    ///
+    /// QEMU's `blklogwrites` driver is put over the image; [`spawn`](Self::spawn)
+    /// starts the log file empty. A write log and a [`DiskFault`] cannot be combined.
+    #[must_use]
+    pub fn write_log(mut self, log: Option<PathBuf>) -> Self {
+        self.write_log = log;
+        self
     }
 
     /// Runs `program` in place of QEMU. It receives the same command line.
@@ -325,8 +344,11 @@ impl QemuConfig {
             // The clean stop: a write to port 0xf4 ends the process.
             "-device",
             "isa-debug-exit,iobase=0xf4,iosize=0x04",
+            // The firmware boots from the devices with a boot index and sets up no
+            // other disk. The checkpoint device has none, so it is no BIOS disk and
+            // nothing before the kernel can read or write it.
             "-boot",
-            "d",
+            "strict=on",
         ]
         .into_iter()
         .map(OsString::from)
@@ -334,21 +356,28 @@ impl QemuConfig {
 
         let mut cdrom = OsString::from("file=");
         cdrom.push(escape_commas(&self.iso));
-        cdrom.push(",format=raw,if=ide,index=2,media=cdrom,readonly=on");
-        args.extend(["-drive".into(), cdrom]);
+        cdrom.push(",format=raw,if=none,id=cd0,media=cdrom,readonly=on");
+        args.extend([
+            "-drive".into(),
+            cdrom,
+            "-device".into(),
+            "ide-cd,drive=cd0,bus=ide.1,unit=0,bootindex=0".into(),
+        ]);
 
         // The checkpoint device: a raw image, so a completed guest write is a completed
         // write to the file, and a guest flush is an fdatasync.
-        let mut disk = OsString::from("file=");
-        if self.disk_fault.is_some() {
-            // `blkdebug:<configuration>:<image>` puts the fault injector under the raw
-            // format driver.
-            disk.push("blkdebug:");
-            disk.push(escape_commas(&self.blkdebug_config_path()));
-            disk.push(":");
+        let mut disk = OsString::new();
+        if let Some(log) = &self.write_log {
+            // `blklogwrites` over the image file: the same bytes reach the image, and
+            // every request is recorded on its way.
+            disk.push("driver=blklogwrites,log.driver=file,log.filename=");
+            disk.push(escape_commas(log));
+            disk.push(",log-super-update-interval=1,file.driver=file,file.filename=");
+            disk.push(escape_commas(&self.disk));
+            disk.push(",if=none,id=disk0,cache=writethrough");
+        } else {
+            disk.push(self.plain_disk_drive());
         }
-        disk.push(escape_commas(&self.disk));
-        disk.push(",format=raw,if=none,id=disk0,cache=writethrough");
         args.extend([
             "-drive".into(),
             disk,
@@ -371,13 +400,35 @@ impl QemuConfig {
         args
     }
 
+    /// The `-drive` value of the checkpoint device without a write log.
+    fn plain_disk_drive(&self) -> OsString {
+        let mut disk = OsString::from("file=");
+        if self.disk_fault.is_some() {
+            // `blkdebug:<configuration>:<image>` puts the fault injector under the raw
+            // format driver.
+            disk.push("blkdebug:");
+            disk.push(escape_commas(&self.blkdebug_config_path()));
+            disk.push(":");
+        }
+        disk.push(escape_commas(&self.disk));
+        disk.push(",format=raw,if=none,id=disk0,cache=writethrough");
+        disk
+    }
+
     /// Starts the process.
     ///
     /// # Errors
     ///
-    /// When the program cannot be started, or the configuration of a [`DiskFault`]
-    /// cannot be written.
+    /// When the program cannot be started, the configuration of a [`DiskFault`] or the
+    /// empty write log cannot be written, or both a fault and a write log are asked for.
     pub fn spawn(&self) -> Result<Machine> {
+        if let Some(log) = &self.write_log {
+            ensure!(
+                self.disk_fault.is_none(),
+                "a write log and a disk fault cannot be combined in one boot"
+            );
+            std::fs::File::create(log).with_context(|| format!("creating {}", log.display()))?;
+        }
         if let Some(fault) = self.disk_fault {
             let config = self.blkdebug_config_path();
             ensure!(
@@ -504,8 +555,9 @@ mod tests {
             "-accel tcg -smp 1 -cpu qemu64 -icount shift=0,sleep=off,align=off \
              -rtc base=2026-01-01T00:00:00,clock=vm -nodefaults -display none -no-reboot \
              -machine pc -m 128M -vga std -serial stdio \
-             -device isa-debug-exit,iobase=0xf4,iosize=0x04 -boot d \
-             -drive file=/tmp/t.iso,format=raw,if=ide,index=2,media=cdrom,readonly=on \
+             -device isa-debug-exit,iobase=0xf4,iosize=0x04 -boot strict=on \
+             -drive file=/tmp/t.iso,format=raw,if=none,id=cd0,media=cdrom,readonly=on \
+             -device ide-cd,drive=cd0,bus=ide.1,unit=0,bootindex=0 \
              -drive file=/tmp/disk.img,format=raw,if=none,id=disk0,cache=writethrough \
              -device virtio-blk-pci,drive=disk0"
         );
@@ -541,6 +593,43 @@ mod tests {
              id=disk0,cache=writethrough -device virtio-blk-pci,drive=disk0"
         ));
         assert_eq!(joined(&config.disk_fault(None)), joined(&self::config()));
+    }
+
+    #[test]
+    fn a_write_log_puts_blklogwrites_over_the_image() {
+        let config = config().write_log(Some("/tmp/a,b.log".into()));
+        assert!(joined(&config).contains(
+            "-drive driver=blklogwrites,log.driver=file,log.filename=/tmp/a,,b.log,\
+             log-super-update-interval=1,file.driver=file,file.filename=/tmp/disk.img,\
+             if=none,id=disk0,cache=writethrough -device virtio-blk-pci,drive=disk0"
+        ));
+        assert_eq!(joined(&config.write_log(None)), joined(&self::config()));
+    }
+
+    #[tokio::test]
+    async fn a_write_log_starts_empty_and_excludes_a_disk_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("disk.log");
+        std::fs::write(&log, b"the log of an earlier boot").unwrap();
+        let logged = QemuConfig::new("/tmp/t.iso", dir.path().join("disk.img"))
+            .program("true")
+            .write_log(Some(log.clone()));
+        logged.spawn().unwrap().wait().await.unwrap();
+        assert!(std::fs::read(&log).unwrap().is_empty());
+
+        let message = logged
+            .clone()
+            .disk_fault(Some(DiskFault::FlushFails))
+            .spawn()
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("cannot be combined"), "{message}");
+        let nowhere = logged.write_log(Some("/no/such/dir/disk.log".into()));
+        assert!(nowhere
+            .spawn()
+            .unwrap_err()
+            .to_string()
+            .contains("disk.log"));
     }
 
     #[tokio::test]
@@ -637,7 +726,7 @@ mod tests {
     fn commas_in_paths_are_doubled() {
         let config = QemuConfig::new("/tmp/a,b.iso", "/tmp/c,,d.img");
         let line = joined(&config);
-        assert!(line.contains("file=/tmp/a,,b.iso,format=raw,if=ide"));
+        assert!(line.contains("file=/tmp/a,,b.iso,format=raw,if=none,id=cd0"));
         assert!(line.contains("file=/tmp/c,,,,d.img,format=raw,if=none"));
         assert_eq!(escape_commas(Path::new("plain")), "plain");
         assert_eq!(escape_commas(Path::new("end,")), "end,,");

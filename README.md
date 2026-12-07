@@ -22,8 +22,9 @@ boot the same image again:
 qemu-system-x86_64 -accel tcg -smp 1 -cpu qemu64 \
   -icount shift=0,sleep=off,align=off -rtc base=2026-01-01T00:00:00,clock=vm \
   -nodefaults -display none -no-reboot -machine pc -m 128M -vga std \
-  -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -boot d \
-  -drive file=${CARGO_TARGET_DIR:-target}/tardis/tardis.iso,format=raw,if=ide,index=2,media=cdrom,readonly=on \
+  -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -boot strict=on \
+  -drive file=${CARGO_TARGET_DIR:-target}/tardis/tardis.iso,format=raw,if=none,id=cd0,media=cdrom,readonly=on \
+  -device ide-cd,drive=cd0,bus=ide.1,unit=0,bootindex=0 \
   -drive file=/tmp/slots.img,format=raw,if=none,id=disk0,cache=writethrough \
   -device virtio-blk-pci,drive=disk0
 ```
@@ -43,6 +44,7 @@ counter and the epoch on the framebuffer. The serial line is the test oracle.
 |---|---|
 | `-accel tcg -smp 1 -icount shift=0,sleep=off,align=off` | The virtual clock is the instruction count, so the checkpoint trigger counts instructions |
 | `-cpu qemu64`, `-rtc ...,clock=vm`, `-nodefaults` | Nothing in the machine depends on the host or on wall-clock time |
+| `-boot strict=on` + `ide-cd,...,bootindex=0` | The firmware sets up only the CD-ROM it boots from. The checkpoint disk is no BIOS disk, so neither SeaBIOS nor Limine can touch it before the kernel does |
 | `-drive ...,format=raw,cache=writethrough` + `virtio-blk-pci` | The checkpoint device: a guest flush is an `fdatasync` of the image |
 | `-vga std` | Limine hands the kernel a framebuffer |
 | `-device isa-debug-exit,...` | A clean stop for tests (`HALT <epoch>`, exit status 33) |
@@ -155,6 +157,7 @@ interval (default 10,000,000 instructions).
 | Equal checkpoints encode to equal bytes | Verus: `crates/tardis-slot/src/codec.rs` (`encode_canonical`) |
 | What is assumed, not proved | `crates/tardis-slot/src/axioms.rs` |
 | The counter resumes at or after the last acknowledged commit, resets only when nothing was committed, survives damage to one slot, reports damage to both | QEMU tests: `crates/tardis-harness/tests/qemu`, scenarios in `tests/scenarios` |
+| Nothing but a commit writes the checkpoint disk, and a commit writes only its target slot | `writes::only_commits_write_the_image` in the same tests, from QEMU's log of every write request to the image |
 | Two runs give byte-identical slots; so does a run with a reboot in the middle | `determinism::*` in the same tests, and `tests/golden/slots-epoch-4.txt` |
 | The trigger interrupts after exactly N instructions of the task | Measured: `crates/tardis-kernel/README.md`, "Timer determinism" and "The trigger and the commit" |
 

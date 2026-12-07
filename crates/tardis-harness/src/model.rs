@@ -14,6 +14,9 @@
 //! `# COMMIT FAILED` line and not acknowledged; the next commit asks for the epoch after
 //! the one the device holds by then.
 //!
+//! A write log in the command line (a `blklogwrites` drive) makes the model record every
+//! write and flush of its device in the file QEMU would write.
+//!
 //! A [`ModelFault`] makes the model break the contract on purpose, which shows that the
 //! checkers and scenarios notice.
 use std::ffi::OsString;
@@ -32,6 +35,7 @@ use crate::check::{COMMIT_FAILED, PANIC};
 use crate::image::{DiskImage, FileDevice};
 use crate::qemu::{parse_disk_file, DiskFault, HALT_AFTER_EPOCH_FW_CFG};
 use crate::serial::{Counter, SerialEvent};
+use crate::writelog::WriteLogWriter;
 
 /// Environment variable: ticks between two commits of the model. Default 20.
 pub const MODEL_INTERVAL_ENV: &str = "TARDIS_MODEL_N";
@@ -43,9 +47,11 @@ pub const MODEL_TICK_MICROS_ENV: &str = "TARDIS_MODEL_TICK_MICROS";
 /// commit. Default 0. With a pause, a commit lasts long enough for a kill to land in it.
 pub const MODEL_WRITE_MICROS_ENV: &str = "TARDIS_MODEL_WRITE_MICROS";
 
-/// Environment variable: the name of a [`ModelFault`]: `forget-checkpoint`,
-/// `early-ack`, `ack-failed-commit`, `retry-same-epoch`, `die-on-resume`,
-/// `unexplained-fresh-start` or `halt-at-exact-epoch`.
+/// Environment variable: the name of a [`ModelFault`].
+///
+/// One of `forget-checkpoint`, `early-ack`, `ack-failed-commit`, `retry-same-epoch`,
+/// `die-on-resume`, `unexplained-fresh-start`, `halt-at-exact-epoch` and
+/// `boot-writes-sector-0`.
 pub const MODEL_FAULT_ENV: &str = "TARDIS_MODEL_FAULT";
 
 /// The exit code after `HALT`, as the `isa-debug-exit` device produces for the value
@@ -80,6 +86,10 @@ pub enum ModelFault {
     /// Halt only after acknowledging exactly the epoch of the halt knob. When a failed
     /// commit made the acknowledgements skip that epoch, the model never halts.
     HaltAtExactEpoch,
+    /// At boot, before anything else, read sector 0 of the device and write the same
+    /// bytes back, as a bootloader that probes its disks by writing does. The image
+    /// does not change; slot A's header sector was still written outside a commit.
+    BootWritesSectorZero,
 }
 
 /// How the model is run.
@@ -99,6 +109,8 @@ pub struct ModelConfig {
     pub fault: Option<ModelFault>,
     /// The fault of the checkpoint device.
     pub disk_fault: Option<DiskFault>,
+    /// The file that receives the log of the device's write and flush requests.
+    pub write_log: Option<PathBuf>,
     /// Stop after this many ticks. A real machine has no such limit; tests that run
     /// the model in their own process do.
     pub max_ticks: Option<u64>,
@@ -163,11 +175,21 @@ impl ModelConfig {
                 .map(|pair| pair[1].as_str())
         };
 
-        let file = values_of("-drive")
+        let no_disk = "the command line has no -drive with id=disk0 and a file";
+        let drive = values_of("-drive")
             .find(|drive| option_value(drive, "id").as_deref() == Some("disk0"))
-            .and_then(|drive| option_value(drive, "file"))
-            .context("the command line has no -drive with id=disk0 and a file")?;
-        let (disk, disk_fault) = parse_disk_file(&file)?;
+            .context(no_disk)?;
+        let (disk, disk_fault, write_log) =
+            if option_value(drive, "driver").as_deref() == Some("blklogwrites") {
+                let image = option_value(drive, "file.filename").context(no_disk)?;
+                let log = option_value(drive, "log.filename")
+                    .context("the blklogwrites drive names no log file")?;
+                (PathBuf::from(image), None, Some(PathBuf::from(log)))
+            } else {
+                let file = option_value(drive, "file").context(no_disk)?;
+                let (disk, disk_fault) = parse_disk_file(&file)?;
+                (disk, disk_fault, None)
+            };
         let halt_after_epoch = values_of("-fw_cfg")
             .find(|item| option_value(item, "name").as_deref() == Some(HALT_AFTER_EPOCH_FW_CFG))
             .map(|item| {
@@ -197,6 +219,7 @@ impl ModelConfig {
             Some("die-on-resume") => Some(ModelFault::DieOnResume),
             Some("unexplained-fresh-start") => Some(ModelFault::UnexplainedFreshStart),
             Some("halt-at-exact-epoch") => Some(ModelFault::HaltAtExactEpoch),
+            Some("boot-writes-sector-0") => Some(ModelFault::BootWritesSectorZero),
             Some(other) => bail!("{MODEL_FAULT_ENV}={other:?} names no fault"),
         };
         Ok(Self {
@@ -207,6 +230,7 @@ impl ModelConfig {
             write_pause,
             fault,
             disk_fault,
+            write_log,
             max_ticks: None,
         })
     }
@@ -262,10 +286,42 @@ fn print(serial: &mut impl Write, event: &SerialEvent) -> Result<()> {
 struct ModelDevice {
     file: FileDevice,
     fault: Option<DiskFault>,
-    /// Flushes asked for so far.
+    /// Flushes that reached the image so far.
     flushes: u64,
+    /// Whether a sector was written since the last flush that succeeded. As with QEMU,
+    /// a flush with nothing to flush is answered without reaching the image: it is not
+    /// counted, cannot fail and is not recorded.
+    dirty: bool,
     /// The pause before each sector write.
     write_pause: Duration,
+    /// Where requests are recorded.
+    log: Option<WriteLogWriter>,
+}
+
+impl ModelDevice {
+    /// Opens the image of `config`, starts its write log, and does what a
+    /// [`ModelFault::BootWritesSectorZero`] does before the model looks at the device.
+    fn open(config: &ModelConfig) -> Result<Self> {
+        let mut device = Self {
+            file: FileDevice::open(&config.disk)?,
+            fault: config.disk_fault,
+            flushes: 0,
+            dirty: false,
+            write_pause: config.write_pause,
+            log: config
+                .write_log
+                .as_deref()
+                .map(WriteLogWriter::create)
+                .transpose()?,
+        };
+        if config.fault == Some(ModelFault::BootWritesSectorZero) {
+            let sector = device.read_sector(Lba(0)).context("probing sector 0")?;
+            device
+                .write_sector(Lba(0), &sector)
+                .context("probing sector 0")?;
+        }
+        Ok(device)
+    }
 }
 
 impl BlockDevice for ModelDevice {
@@ -281,18 +337,30 @@ impl BlockDevice for ModelDevice {
         if !self.write_pause.is_zero() {
             std::thread::sleep(self.write_pause);
         }
+        if let Some(log) = self.log.as_mut() {
+            log.log_write(lba, data).map_err(|_| DevError::Io)?;
+        }
+        self.dirty = true;
         self.file.write_sector(lba, data)
     }
 
     fn flush(&mut self) -> Result<(), DevError> {
+        if !self.dirty {
+            return Ok(());
+        }
         self.flushes += 1;
+        if let Some(log) = self.log.as_mut() {
+            log.log_flush().map_err(|_| DevError::Io)?;
+        }
         if self
             .fault
             .is_some_and(|fault| fault.fails_flush(self.flushes))
         {
             return Err(DevError::Io);
         }
-        self.file.flush()
+        self.file.flush()?;
+        self.dirty = false;
+        Ok(())
     }
 }
 
@@ -308,12 +376,7 @@ pub fn run(config: &ModelConfig, serial: &mut impl Write) -> Result<ModelExit> {
         .read_bytes()?
         .iter()
         .all(|byte| *byte == 0);
-    let mut device = ModelDevice {
-        file: FileDevice::open(&config.disk)?,
-        fault: config.disk_fault,
-        flushes: 0,
-        write_pause: config.write_pause,
-    };
+    let mut device = ModelDevice::open(config)?;
     let recovered = recover_exec(&mut device).context("recovering")?;
     if recovered.is_some() && config.fault == Some(ModelFault::DieOnResume) {
         let text = format!("{PANIC} the model dies when it finds a checkpoint");
@@ -426,6 +489,7 @@ mod tests {
             write_pause: Duration::ZERO,
             fault: None,
             disk_fault: None,
+            write_log: None,
             max_ticks: None,
         }
     }
@@ -487,6 +551,10 @@ mod tests {
             |name: &str| (name == MODEL_FAULT_ENV).then(|| "halt-at-exact-epoch".to_owned());
         let config = ModelConfig::from_command_line(&args, exact).unwrap();
         assert_eq!(config.fault, Some(ModelFault::HaltAtExactEpoch));
+        let probe =
+            |name: &str| (name == MODEL_FAULT_ENV).then(|| "boot-writes-sector-0".to_owned());
+        let config = ModelConfig::from_command_line(&args, probe).unwrap();
+        assert_eq!(config.fault, Some(ModelFault::BootWritesSectorZero));
         let empty = |name: &str| (name == MODEL_FAULT_ENV).then(String::new);
         assert_eq!(
             ModelConfig::from_command_line(&args, empty).unwrap().fault,
@@ -645,7 +713,7 @@ mod tests {
         // never acknowledged, and the knob names it.
         config.halt_after_epoch = Some(Epoch(2));
         config.disk_fault = Some(DiskFault::FlushFailsOnce(
-            std::num::NonZeroU32::new(3).unwrap(),
+            std::num::NonZeroU32::new(2).unwrap(),
         ));
         let (exit, lines) = run_model(&config);
         assert_eq!(exit, ModelExit::Halted(Epoch(3)));
@@ -664,6 +732,65 @@ mod tests {
         config.halt_after_epoch = Some(Epoch(8));
         config.max_ticks = None;
         assert_eq!(run_model(&config).0, ModelExit::Halted(Epoch(8)));
+    }
+
+    #[test]
+    fn a_write_log_is_read_from_the_command_line_and_kept() {
+        let (dir, disk) = blank();
+        let log = dir.path().join("disk.log");
+        let args = QemuConfig::new("/tmp/t.iso", disk.path())
+            .write_log(Some(log.clone()))
+            .args();
+        let mut config = ModelConfig::from_command_line(&args, |_| None).unwrap();
+        assert_eq!(
+            (config.disk.as_path(), config.disk_fault, &config.write_log),
+            (disk.path(), None, &Some(log.clone()))
+        );
+        let nameless: Vec<OsString> = ["-drive", "driver=blklogwrites,id=disk0"]
+            .map(OsString::from)
+            .to_vec();
+        assert!(ModelConfig::from_command_line(&nameless, |_| None).is_err());
+        let logless: Vec<OsString> = ["-drive", "driver=blklogwrites,file.filename=d,id=disk0"]
+            .map(OsString::from)
+            .to_vec();
+        let error = ModelConfig::from_command_line(&logless, |_| None).unwrap_err();
+        assert!(error.to_string().contains("no log file"), "{error}");
+
+        // One commit of the model: its payload, the header last, and the two flushes
+        // that have something to flush.
+        config.interval = NonZeroU64::new(3).unwrap();
+        config.tick_pause = Duration::ZERO;
+        config.halt_after_epoch = Some(Epoch(1));
+        run_model(&config);
+        let requests = crate::writelog::read_write_log(&log).unwrap();
+        let writes: Vec<u64> = requests
+            .iter()
+            .filter_map(|request| match request {
+                crate::writelog::LoggedRequest::Write { lba, sectors: 1 } => Some(lba.0),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(writes.first(), Some(&1));
+        assert_eq!(writes.last(), Some(&0));
+        assert_eq!(writes.iter().filter(|lba| **lba == 0).count(), 1);
+        assert_eq!(requests.iter().filter(|r| !r.is_write()).count(), 2);
+
+        // The faulty model writes sector 0 before it reports, and changes no byte.
+        let before = disk.read_bytes().unwrap();
+        config.fault = Some(ModelFault::BootWritesSectorZero);
+        config.halt_after_epoch = None;
+        config.max_ticks = Some(1);
+        run_model(&config);
+        assert_eq!(disk.read_bytes().unwrap(), before);
+        assert_eq!(
+            crate::writelog::read_write_log(&log).unwrap(),
+            [crate::writelog::LoggedRequest::Write {
+                lba: Lba(0),
+                sectors: 1
+            }]
+        );
+        config.write_log = Some(dir.path().join("no/such/dir.log"));
+        assert!(run(&config, &mut Vec::new()).is_err());
     }
 
     #[test]

@@ -85,9 +85,14 @@ measurement and the surprises.
   `-drive file=blkdebug:<conf>:<img>,format=raw,if=none,id=disk0,cache=writethrough`
   with an `[inject-error]` section. The harness has `DiskFault::FlushFails`. The same
   options given inline (`file.inject-error.0.event=...`) hung the boot here.
-  `DiskFault::FlushFailsOnce(n)` fails only the n-th flush of a boot, counted with
-  `blkdebug` states; a commit on a healthy device is three flushes, so 3 is the final
-  flush of the first commit.
+  `DiskFault::FlushFailsOnce(n)` fails only the n-th flush that reaches the image in a
+  boot, counted with `blkdebug` states. A commit asks for three flushes, but QEMU
+  answers the first itself when nothing was written since the last flush, so on a
+  healthy device 1 is the flush after the payload of the first commit and 2 is its
+  final flush.
+- The checkpoint disk is not a BIOS disk (`-boot strict=on`, a boot index on the CD-ROM
+  only). Limine writes sector 0 of every BIOS disk at boot. Do not give the disk a boot
+  index, and expect that write back when you run the ISO with another command line.
 - Checking that the interval is exact: the counting store is the task's instruction
   `i * 1050020 - 1`. Build with `TARDIS_N=1050019` and `1050018` into a separate
   `CARGO_TARGET_DIR` and compare the first `COMMIT` (counter 1 and 0).

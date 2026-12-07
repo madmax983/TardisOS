@@ -168,6 +168,16 @@ async fn the_halt_knob_survives_a_skipped_epoch() {
 }
 
 #[tokio::test]
+async fn only_commits_write_the_image() {
+    let dir = tempfile::tempdir().unwrap();
+    // A long interval, so that the kill sent at the boot report lands before the commit.
+    let rig = rig(dir.path(), &[(MODEL_INTERVAL_ENV, "400")]);
+    scenarios::only_commits_write_the_image(&rig, dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn determinism() {
     let dir = tempfile::tempdir().unwrap();
     let rig = rig(dir.path(), &[]);
@@ -397,7 +407,7 @@ async fn a_machine_that_retries_the_unacknowledged_epoch_is_caught() {
         .unwrap_err();
     let message = format!("{error:#}");
     assert!(
-        message.contains("flush 3 of the boot failed")
+        message.contains("flush 2 of the boot failed")
             && message.contains("more than one commit was reported as failed"),
         "{message}"
     );
@@ -414,7 +424,30 @@ async fn a_machine_that_halts_only_at_the_exact_epoch_is_caught() {
         .unwrap_err();
     let message = format!("{error:#}");
     assert!(
-        message.contains("flush 3 of the boot failed") && message.contains("went on past it"),
+        message.contains("flush 2 of the boot failed") && message.contains("went on past it"),
+        "{message}"
+    );
+}
+
+/// The writer the crash model does not know: a machine whose boot path writes sector 0
+/// back with the bytes it read. No byte of the image changes; the write log shows it.
+#[tokio::test]
+async fn a_machine_that_writes_sector_zero_at_boot_is_caught() {
+    let dir = tempfile::tempdir().unwrap();
+    let faulty = rig(
+        dir.path(),
+        &[
+            (MODEL_INTERVAL_ENV, "400"),
+            (MODEL_FAULT_ENV, "boot-writes-sector-0"),
+        ],
+    );
+    let error = scenarios::only_commits_write_the_image(&faulty, dir.path())
+        .await
+        .unwrap_err();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("yet the checkpoint device was written")
+            && message.contains("Write { lba: Lba(0), sectors: 1 }"),
         "{message}"
     );
 }

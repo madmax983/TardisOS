@@ -58,6 +58,7 @@ pub mod qemu;
 pub mod qmp;
 pub mod serial;
 pub mod session;
+pub mod writelog;
 
 pub use campaign::{ScheduleLog, ScheduleOutcome};
 pub use check::{
@@ -75,3 +76,4 @@ pub use serial::{parse_line, Counter, EventKind, LineSplitter, SerialEvent};
 pub use session::{
     classify_landing, BootEnd, BootRequest, BootSession, BootTranscript, KillLanding, Screendump,
 };
+pub use writelog::{read_write_log, LoggedRequest};

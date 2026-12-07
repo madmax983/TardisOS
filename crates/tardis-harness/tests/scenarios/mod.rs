@@ -17,13 +17,14 @@ use anyhow::{bail, ensure, Context, Result};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
 use tardis_harness::check::COMMIT_FAILED;
-use tardis_harness::image::ensure_no_checkpoint;
+use tardis_harness::image::{ensure_no_checkpoint, slot_range};
 use tardis_harness::{
-    check_all, check_epochs_monotone, BootEnd, BootRequest, BootSession, BootTranscript,
-    CheckOptions, Counter, Damage, DiskFault, DiskImage, EventKind, KillLanding, KillPlan,
-    KillSchedule, Region, ScheduleLog, ScheduleOutcome, ScheduleShape, Seed, SerialEvent,
+    check_all, check_epochs_monotone, read_write_log, BootEnd, BootRequest, BootSession,
+    BootTranscript, CheckOptions, Counter, Damage, DiskFault, DiskImage, EventKind, KillLanding,
+    KillPlan, KillSchedule, Region, ScheduleLog, ScheduleOutcome, ScheduleShape, Seed, SerialEvent,
     SlotDigests, Violation, DEFAULT_GEOMETRY,
 };
+use tardis_slot::codec::SECTOR_SIZE;
 use tardis_slot::{Epoch, SlotId};
 
 /// The machine under test and how to drive it.
@@ -817,11 +818,14 @@ fn is_commit_failure(event: &SerialEvent) -> bool {
 /// One failed flush fails one commit, and the commits after it succeed in the same
 /// boot.
 ///
-/// Exactly one flush of the boot fails: the first, second or third flush of the boot's
-/// first commit. The kernel must report that commit as failed without a `COMMIT` for
-/// it, before or after, and must acknowledge later commits without a reboot.
+/// Exactly one flush of the boot fails: the first or the second flush that reaches the
+/// image, which are the flush after the payload and the final flush of the boot's first
+/// commit. (The flush a commit asks for before its first write finds nothing to flush
+/// on a device whose last commit succeeded, and QEMU does not pass it on.) The kernel
+/// must report that commit as failed without a `COMMIT` for it, before or after, and
+/// must acknowledge later commits without a reboot.
 ///
-/// The third flush is the final one of the commit. The header is on the device by
+/// The second flush is the final one of the commit. The header is on the device by
 /// then, so the image holds a checkpoint the kernel never acknowledged, and the next
 /// commit has to be for the epoch after it: `COMMIT` skips one epoch. A kernel that
 /// asks for the unacknowledged epoch again is refused by the slot protocol at every
@@ -830,7 +834,7 @@ fn is_commit_failure(event: &SerialEvent) -> bool {
 pub async fn commits_resume_after_one_failed_flush(rig: &Rig, dir: &Path) -> Result<()> {
     let base = two_epochs(rig, dir, "one-flush-base.img").await?;
     let (epoch, counter) = *base.commits.last().context("no commit")?;
-    for nth in 1..=3_u32 {
+    for nth in 1..=2_u32 {
         let fault = DiskFault::FlushFailsOnce(NonZeroU32::new(nth).context("nth is 0")?);
         let disk = base
             .session
@@ -891,7 +895,7 @@ pub async fn commits_resume_after_one_failed_flush(rig: &Rig, dir: &Path) -> Res
         // The commits after it are acknowledged in the same boot. When the header of
         // the failed commit was on the device, its epoch is taken.
         let later = commits(&failing);
-        let expected = if nth == 3 { epoch.0 + 2 } else { epoch.0 + 1 };
+        let expected = if nth == 2 { epoch.0 + 2 } else { epoch.0 + 1 };
         ensure!(
             later.first().map(|(epoch, _)| epoch.0) == Some(expected),
             "{what}: expected COMMIT {expected} at the stop after the failed commit: \
@@ -938,12 +942,11 @@ async fn boot_that_must_halt(
     expected: Epoch,
     what: &str,
 ) -> Result<BootTranscript> {
-    let request = BootRequest {
-        kill: KillPlan::at_event(EventKind::Commit, COMMITS_BEFORE_A_MISSED_HALT),
-        halt_after_epoch: Some(knob),
-        screendump: None,
-        disk_fault: fault,
-    };
+    let mut request = BootRequest::halt_after(knob).with_kill(KillPlan::at_event(
+        EventKind::Commit,
+        COMMITS_BEFORE_A_MISSED_HALT,
+    ));
+    request.disk_fault = fault;
     let boot = session.boot(&request).await?;
     ensure!(
         boot.end != BootEnd::Killed,
@@ -964,13 +967,13 @@ async fn boot_that_must_halt(
 /// knob asks for the skipped epoch. A machine that compares the knob for equality
 /// never sees that epoch acknowledged and runs for ever.
 ///
-/// Two more boots: a failed first flush, where no epoch is skipped and the knob's epoch
+/// Two more boots: a failed flush after the payload, where no epoch is skipped and the knob's epoch
 /// is acknowledged one stop later, and a knob below the epoch the boot resumes from.
 pub async fn the_halt_knob_survives_a_skipped_epoch(rig: &Rig, dir: &Path) -> Result<()> {
     let base = two_epochs(rig, dir, "halt-base.img").await?;
     let (epoch, counter) = *base.commits.last().context("no commit")?;
     let knob = Epoch(epoch.0 + 1);
-    for (nth, expected) in [(3_u32, Epoch(epoch.0 + 2)), (1, knob)] {
+    for (nth, expected) in [(2_u32, Epoch(epoch.0 + 2)), (1, knob)] {
         let fault = DiskFault::FlushFailsOnce(NonZeroU32::new(nth).context("nth is 0")?);
         let disk = base
             .session
@@ -1017,6 +1020,113 @@ pub async fn the_halt_knob_survives_a_skipped_epoch(rig: &Rig, dir: &Path) -> Re
         std::fs::remove_file(session.disk().path())?;
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// Who writes the image
+// ---------------------------------------------------------------------------------------
+
+/// Only a commit writes the checkpoint device, and it writes only its target slot.
+///
+/// The image holds one checkpoint, in slot A, whose header is sector 0 of the device:
+/// the sector a firmware or a bootloader that probes its disks would touch. Every
+/// request to the image is recorded in a write log on the host, below the guest.
+///
+/// 1. A boot killed at its boot report, before its first commit: the image has the
+///    bytes it had, and the log holds no write. A write that put back the bytes it
+///    found does not show in the image and does show in the log. That the kill came
+///    before the commit is read from the image: an attempt whose image changed is
+///    repeated.
+/// 2. A boot through one commit: the log holds writes, so the log works, and every one
+///    of them is inside slot B, the target. The slot recovery chose was not written.
+pub async fn only_commits_write_the_image(rig: &Rig, dir: &Path) -> Result<()> {
+    const ATTEMPTS: usize = 5;
+    let (base, first) = committed(rig, dir, "writes-base.img", 1).await?;
+    let (epoch, counter) = *commits(&first).last().context("no commit")?;
+    let state = base.disk().inspect()?;
+    ensure!(
+        state.newer() == Some(SlotId::A) && state.state(SlotId::B).epoch().is_none(),
+        "expected the first checkpoint in slot A and nothing in slot B, found {state:?}"
+    );
+    let before = base.disk().read_bytes()?;
+
+    let mut quiet = None;
+    for attempt in 0..ATTEMPTS {
+        let disk = base
+            .disk()
+            .copy_to(dir.join(format!("writes-kill-{attempt}.img")))?;
+        let log = dir.join(format!("writes-kill-{attempt}.log"));
+        let session = rig.session(disk);
+        let request =
+            BootRequest::kill(KillPlan::at_first(EventKind::BootReport)).with_write_log(&log);
+        let boot = session.boot(&request).await?;
+        ensure!(
+            report(&boot)? == &SerialEvent::Resume { epoch, counter },
+            "expected RESUME {epoch} {counter}: {}",
+            boot.summary()
+        );
+        if session.disk().read_bytes()? != before {
+            // The kill came after the first commit of the boot began.
+            continue;
+        }
+        let writes: Vec<_> = read_write_log(&log)?
+            .into_iter()
+            .filter(tardis_harness::LoggedRequest::is_write)
+            .collect();
+        ensure!(
+            writes.is_empty(),
+            "the machine was killed before its first commit and the image has the bytes it \
+             had before the boot, yet the checkpoint device was written: {writes:?}. Something \
+             other than a commit writes the device: the firmware, the bootloader or the \
+             kernel's boot path: {}",
+            boot.summary()
+        );
+        quiet = Some(boot);
+        break;
+    }
+    let quiet = quiet.with_context(|| {
+        format!(
+            "in {ATTEMPTS} attempts a kill sent at the boot report never took effect before \
+             the first commit wrote the image; the checkpoint interval is too short for this \
+             test"
+        )
+    })?;
+
+    let log = dir.join("writes-commit.log");
+    let next = Epoch(epoch.0 + 1);
+    let request = BootRequest::halt_after(next).with_write_log(&log);
+    let boot = base.boot(&request).await?;
+    ensure_commits(&boot, next.0, next.0)?;
+    ensure_halted(&boot, next)?;
+    let target = slot_range(base.disk().geometry(), SlotId::B)?;
+    let mut writes = 0;
+    for request in read_write_log(&log)? {
+        let tardis_harness::LoggedRequest::Write { lba, sectors } = request else {
+            continue;
+        };
+        writes += 1;
+        let sector = SECTOR_SIZE as u64;
+        let end = lba.0.checked_add(sectors).context("a write past the end")?;
+        ensure!(
+            target.start <= lba.0 * sector && end * sector <= target.end,
+            "a commit into slot B wrote {sectors} sectors at sector {}, outside its target \
+             slot: {}",
+            lba.0,
+            boot.summary()
+        );
+    }
+    ensure!(
+        writes > 0,
+        "COMMIT {next} was acknowledged and the write log holds no write: the log does not \
+         record the device"
+    );
+    let after = base.disk().read_bytes()?;
+    let slot_a_len = usize::try_from(target.start).context("the slot offset")?;
+    ensure!(
+        after[..slot_a_len] == before[..slot_a_len],
+        "slot A, which the boot resumed from, changed"
+    );
+    ensure_no_violations(&[first, quiet, boot])
 }
 
 // ---------------------------------------------------------------------------------------

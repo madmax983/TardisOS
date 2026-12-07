@@ -197,6 +197,9 @@ pub struct BootRequest {
     pub screendump: Option<Screendump>,
     /// A fault of the checkpoint device during this boot.
     pub disk_fault: Option<DiskFault>,
+    /// A file that receives the log of every write and flush request to the image
+    /// during this boot, for [`crate::writelog::read_write_log`].
+    pub write_log: Option<PathBuf>,
 }
 
 impl BootRequest {
@@ -208,6 +211,7 @@ impl BootRequest {
             halt_after_epoch: None,
             screendump: None,
             disk_fault: None,
+            write_log: None,
         }
     }
 
@@ -219,6 +223,7 @@ impl BootRequest {
             halt_after_epoch: Some(epoch),
             screendump: None,
             disk_fault: None,
+            write_log: None,
         }
     }
 
@@ -226,6 +231,22 @@ impl BootRequest {
     #[must_use]
     pub const fn with_disk_fault(mut self, fault: DiskFault) -> Self {
         self.disk_fault = Some(fault);
+        self
+    }
+
+    /// Also kills the machine according to `plan`, for a boot that is asked to halt by
+    /// itself and must not run on if it does not.
+    #[must_use]
+    pub const fn with_kill(mut self, plan: KillPlan) -> Self {
+        self.kill = plan;
+        self
+    }
+
+    /// Records every write and flush request to the image in a file at `log`. Not
+    /// together with a disk fault.
+    #[must_use]
+    pub fn with_write_log(mut self, log: impl Into<PathBuf>) -> Self {
+        self.write_log = Some(log.into());
         self
     }
 
@@ -319,6 +340,7 @@ impl BootSession {
             .program(&self.program)
             .halt_after_epoch(request.halt_after_epoch)
             .disk_fault(request.disk_fault)
+            .write_log(request.write_log.clone())
             .qmp_socket(request.screendump.as_ref().map(|s| s.socket.clone()));
         for (key, value) in &self.env {
             config = config.env(key, value);
@@ -623,6 +645,16 @@ mod tests {
                 .with_disk_fault(DiskFault::FlushFails)
                 .disk_fault,
             Some(DiskFault::FlushFails)
+        );
+        assert_eq!(
+            halt.clone().with_write_log("/tmp/d.log").write_log,
+            Some(PathBuf::from("/tmp/d.log"))
+        );
+        let plan = KillPlan::at_first(EventKind::Commit);
+        let guarded = halt.clone().with_kill(plan);
+        assert_eq!(
+            (guarded.kill, guarded.halt_after_epoch),
+            (plan, Some(Epoch(3)))
         );
         assert_eq!(halt.with_screendump(shot.clone()).screendump, Some(shot));
     }

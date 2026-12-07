@@ -159,13 +159,54 @@ way. The kernel has no boot-time code of its own to prove or test beyond its ent
 through Limine's BIOS stage from an ISO under the flags of decision 4 (**measured**:
 every QEMU test of the harness does it).
 
-**Limine writes to the checkpoint disk (measured).** Before the kernel runs, the BIOS
-stage of Limine reads sector 0 of every BIOS disk and writes the same 512 bytes back
-(`strace` of QEMU: a `pwrite64` of the identical bytes at offset 0, then `fdatasync`,
-at every boot, before any kernel output). Sector 0 is the header sector of slot A. The
-bytes do not change, so a QEMU kill cannot show it and the determinism tests are not
-affected. It is still a write to a slot outside any commit, possibly to the slot that
-holds the only good checkpoint, by code the proofs know nothing about. See
+**Limine writes to every BIOS disk, so the checkpoint disk is not one (measured).**
+With the checkpoint disk visible to the firmware, the image received a write before
+the kernel ran, at every boot (`strace` of QEMU: a `pwrite64` of 512 bytes at offset 0,
+identical to what was there, then `fdatasync`, before any kernel output). Sector 0 is
+the header sector of slot A. The bytes do not change, so neither a QEMU kill nor the
+determinism tests can show it. It is still a write to a slot outside any commit,
+possibly to the slot that holds the only good checkpoint, by code the proofs know
+nothing about.
+
+- **Who writes (source, Limine v8.7.0, `common/drivers/disk.s2.c`).** Limine's BIOS
+  stage, not SeaBIOS. `disk_create_index` walks the int 13h drives from `0x80` up; for
+  each one that answers, it reads sector 0 and writes the same buffer back with
+  `AH=43h`, and takes a failing write on a drive with 2048-byte sectors to mean an
+  optical drive. The write is unconditional. Limine has no configuration option for it,
+  and `limine.conf` is read only after the disks were indexed.
+- **How it is removed.** The disk is kept out of the firmware's disk list, so Limine
+  never sees it. With `-boot strict=on` QEMU ends the firmware's boot order with
+  `HALT`, and SeaBIOS then sets up only devices named in that order; the CD-ROM gets
+  `bootindex=0` and is the only one. The SeaBIOS log says
+  `skipping init of a non-bootable virtio-blk at 00:03.0` (**measured**, SeaBIOS
+  1.16.3 as shipped with QEMU 8.2.2, read through `isa-debugcon`). The kernel's driver
+  is then the first code to touch the device; it resets the device itself and finds
+  the same I/O port and feature word as before.
+- **What was tried and does not work.** `-boot order=d,strict=on` with the CD-ROM
+  attached as before (`-drive if=ide,index=2`, no boot index): the firmware still set
+  up the disk and the write was still there. The boot index on the CD-ROM is needed.
+- **Checked.** `strace` of a boot from a blank image through one commit shows on the
+  image 41 `pwrite64` (sectors 1 to 41), `fdatasync`, one `pwrite64` (sector 0),
+  `fdatasync`, and nothing before them. The harness pins it without `strace`:
+  `writes::only_commits_write_the_image` puts QEMU's `blklogwrites` driver over the
+  image, which records every write request of the block layer, and requires that a
+  boot killed before its first commit logged no write and that a boot through one
+  commit wrote only its target slot. With the old boot flags the test fails with
+  `Write { lba: Lba(0), sectors: 1 }`.
+- **Checkpoint bytes.** Unchanged: the golden digests were not written again and
+  `determinism::golden` passes. The firmware and Limine are outside the determinism
+  argument (decisions 2 and 4), and the image of a run to epoch 1 has the same SHA-256 with
+  both sets of boot flags.
+- **A side effect on fault injection.** `blkdebug` counts the flushes that reach the
+  image. QEMU answers a guest flush itself when nothing was written since the last
+  flush. Limine's write used to make the first flush of a boot a real one (it was the
+  `fdatasync` right after that write, which QEMU issues itself for a drive opened with
+  `cache=writethrough` until a driver turns the write cache on), so the final flush of the first commit was the third.
+  Now the first flush a commit asks for finds nothing to flush, and the final flush of
+  the first commit is the second that reaches the image. `DiskFault::FlushFailsOnce`,
+  the model machine and the two scenarios that use it count that way.
+
+What this does not cover is listed under
 [Trusted, and not covered by a proof or a test](#trusted-and-not-covered-by-a-proof-or-a-test).
 
 ## 3. Block device: virtio-blk
@@ -194,9 +235,15 @@ holds the only good checkpoint, by code the proofs know nothing about. See
 **Disk flags for the harness.**
 
 ```
+-boot strict=on
+-drive file=<iso>,format=raw,if=none,id=cd0,media=cdrom,readonly=on
+-device ide-cd,drive=cd0,bus=ide.1,unit=0,bootindex=0
 -drive file=<image>,format=raw,if=none,id=disk0,cache=writethrough
 -device virtio-blk-pci,drive=disk0
 ```
+
+- `-boot strict=on` and the boot index on the CD-ROM alone keep the checkpoint disk
+  out of the firmware's disk list (decision 2). The disk must never get a boot index.
 
 - `format=raw` is required. A raw image has no QEMU-side metadata cache, so a completed
   guest write is a completed `pwrite()` on the host file. It also lets the harness corrupt
@@ -436,14 +483,18 @@ with `cargo test -p tardis-kernel --lib`. Nothing privileged runs in those tests
 
 Beyond the assumptions in `crates/tardis-slot/src/axioms.rs`:
 
-- **The bootloader's write to sector 0** (decision 2). The crash model says a crash
-  damages only sectors a commit was writing. Limine's rewrite of slot A's header
-  sector at every boot is a write the model does not contain. Under QEMU the host page
-  cache makes it harmless. On real hardware a power cut during that write could damage
-  slot A's header while slot A holds the newest checkpoint; recovery would then return
-  the older slot, or nothing after a first commit. Milestone 0 runs under QEMU only, so
-  this is recorded and not removed. Ways to remove it later: keep the checkpoint disk
-  out of the BIOS disk list, or move slot A off sector 0, which is a geometry change.
+- **That nothing but the kernel writes the checkpoint disk, outside QEMU with these
+  flags** (decision 2). The crash model says a crash damages only sectors a commit was
+  writing. Limine's BIOS stage writes sector 0, slot A's header, of every disk the
+  firmware offers it. Under the harness's command line the firmware does not offer the
+  checkpoint disk, and a test pins that no write reaches the image outside a commit.
+  That rests on SeaBIOS skipping devices outside a strict boot order (seen with
+  1.16.3; another firmware version or UEFI was not tried, and the test would show a
+  regression). On real hardware the firmware lists every disk, the write would be back,
+  and a power cut during it could damage slot A's header while slot A holds the newest
+  checkpoint. Real hardware is out of scope for Milestone 0. Ways to close it there: a
+  bootloader that does not write, or slot A moved off sector 0, which is a geometry
+  change.
 - **A kernel that asks for a later epoch after a failed commit** relies on
   `recover_exec` reading what a failed commit left, flushed or not. That is the
   contract of `BlockDevice::read_sector` after a failed request; QEMU's `blkdebug`

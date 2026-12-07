@@ -68,6 +68,7 @@ of the transcript.
 |---|---|
 | `src/serial.rs` | `SerialEvent`, `parse_line`, `LineSplitter` |
 | `src/qemu.rs` | `QemuConfig` (the fixed command line), `DiskFault` (`blkdebug`), `Machine` |
+| `src/writelog.rs` | `read_write_log`, `LoggedRequest`: every write and flush request that reached the image (`blklogwrites`); `WriteLogWriter` for the model machine |
 | `src/qmp.rs` | `QmpClient`: screendumps |
 | `src/kill.rs` | `KillPlan` (timed, on a serial event, on a change of the image), `KillTracker`, seeded `KillSchedule` |
 | `src/image.rs` | `DiskImage`, `DiskReport`, `Region`, `Damage`, `FileDevice` |
@@ -95,6 +96,7 @@ of the transcript.
 | Failed commit | `fault::a_failed_commit_is_not_acknowledged` |
 | One failed flush | `fault::commits_resume_after_one_failed_flush` |
 | Halt epoch skipped | `fault::the_halt_knob_survives_a_skipped_epoch` |
+| Writes outside a commit | `writes::only_commits_write_the_image` |
 | Headers wiped, first commit cut | `fault::both_slots_damaged` (the `both-headers-zero` case), `kill::inside_first_commit` |
 | A boot that dies | `kill::anywhere` judges it; shown by `tests/model`, `a_machine_that_dies_at_boot_fails_the_kill_schedules` |
 | Unexplained fresh start | `kill::anywhere`, and every scenario that calls the checkers |
@@ -107,7 +109,7 @@ take a picture through QMP.
 Every scenario also runs in `tests/model` against the model machine, and each defect a
 scenario was written for is shown there by a model machine that has it
 (`TARDIS_MODEL_FAULT`): `retry-same-epoch`, `ack-failed-commit`, `die-on-resume`,
-`unexplained-fresh-start`, `forget-checkpoint`, `early-ack`, `halt-at-exact-epoch`.
+`unexplained-fresh-start`, `forget-checkpoint`, `early-ack`, `halt-at-exact-epoch`, `boot-writes-sector-0`.
 
 `kill::anywhere` and `kill::epochs_never_regress` judge the same schedules, which are run
 once. The module documentation of `tests/qemu/main.rs` lists the environment variables
@@ -135,11 +137,28 @@ grep -o 'kills-in-commit=[0-9]*' kill-schedules.log | cut -d= -f2 | paste -sd+ |
 ## Disk faults
 
 `DiskFault` makes QEMU's `blkdebug` driver fail requests of the checkpoint device for
-one boot: `FlushFails` fails every flush, `FlushFailsOnce(n)` only the n-th flush of the
-boot, counted with `blkdebug` states. A commit on a healthy device is three flushes, so
-`FlushFailsOnce(3)` fails the final flush of the first commit, when the header is
-already on the device. The model machine reads the same configuration file and fails
-the same flushes.
+one boot: `FlushFails` fails every flush that reaches the image, `FlushFailsOnce(n)`
+only the n-th of the boot, counted with `blkdebug` states. A commit asks for three
+flushes; QEMU answers the first itself, because nothing was written since the last
+flush, so on a healthy device two reach the image and `FlushFailsOnce(2)` fails the
+final flush of the first commit, when the header is already on the device. The model
+machine reads the same configuration file and fails the same flushes.
+
+## The write log
+
+`BootRequest::with_write_log(file)` puts QEMU's `blklogwrites` driver over the image for
+one boot. It records every write and flush request of the block layer, whichever
+device model or guest code issued it, in the `dm-log-writes` format, which
+`read_write_log` reads. This is the oracle for writes that change no byte: a kill and a
+comparison of the image cannot show a sector that was written back unchanged.
+
+`writes::only_commits_write_the_image` uses it twice. A boot killed at its boot report,
+whose image is byte-identical afterwards, must have logged no write. And a boot through
+one commit must have logged writes, all of them inside the target slot. Limine's BIOS
+stage writes sector 0 of every BIOS disk; the command line keeps the checkpoint disk
+out of the BIOS disk list (`-boot strict=on`, a boot index on the CD-ROM only), and
+this test fails if that is undone. The model machine writes the same log, and its fault
+`boot-writes-sector-0` shows that the scenario notices such a write.
 
 ## The golden digests
 

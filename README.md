@@ -46,7 +46,7 @@ counter and the epoch on the framebuffer. The serial line is the test oracle.
 | `-drive ...,format=raw,cache=writethrough` + `virtio-blk-pci` | The checkpoint device: a guest flush is an `fdatasync` of the image |
 | `-vga std` | Limine hands the kernel a framebuffer |
 | `-device isa-debug-exit,...` | A clean stop for tests (`HALT <epoch>`, exit status 33) |
-| `-fw_cfg name=opt/tardis/halt_after_epoch,string=K` | Optional test knob: stop after committing epoch K |
+| `-fw_cfg name=opt/tardis/halt_after_epoch,string=K` | Optional test knob: stop after the first acknowledged commit of epoch K or later |
 
 ## Crates
 

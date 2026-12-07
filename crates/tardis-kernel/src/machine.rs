@@ -11,7 +11,7 @@
 //!    the next epoch.
 //! 5. `tardis_slot::commit_exec` through the virtio-blk device.
 //! 6. Only if that returned `Ok`: print `COMMIT <epoch> <counter>`, update the screen,
-//!    and honour the `halt_after_epoch` knob.
+//!    and honour the `halt_after_epoch` knob: halt if the epoch is the knob's or later.
 //! 7. Arm the trigger and resume the task, through `task::enter`.
 //!
 //! # What may influence a checkpoint
@@ -215,6 +215,17 @@ fn on_trigger(frame: &mut TrapFrame) {
     unsafe { task::enter(&context, arming) }
 }
 
+/// Whether the machine stops after acknowledging `acknowledged`, given the
+/// `halt_after_epoch` knob: at the first acknowledged commit whose epoch is the knob's
+/// or later.
+///
+/// Not equality: after a failed commit the next `COMMIT` may skip an epoch, and a knob
+/// that names the skipped one would otherwise never match.
+#[must_use]
+pub fn halt_is_due(knob: Option<Epoch>, acknowledged: Epoch) -> bool {
+    knob.is_some_and(|halt_after| acknowledged >= halt_after)
+}
+
 impl Machine {
     /// Prints what the task published, commits it, and acknowledges the commit.
     fn checkpoint(&mut self, context: &TaskContext) {
@@ -244,7 +255,7 @@ impl Machine {
                 self.epoch = next;
                 self.commit_failed = false;
                 self.show(counter);
-                if self.halt_after_epoch == Some(next) {
+                if halt_is_due(self.halt_after_epoch, next) {
                     serial_println!("HALT {next}");
                     debug_exit::exit(ExitCode::SUCCESS);
                 }
@@ -320,5 +331,27 @@ impl Machine {
             screen.draw_labelled_number(EPOCH_ROW, "EPOCH", self.epoch.0);
             screen.draw_labelled_number(COUNTER_ROW, "COUNTER", counter.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_the_knob_the_machine_never_halts() {
+        assert!(!halt_is_due(None, Epoch(0)));
+        assert!(!halt_is_due(None, Epoch(u64::MAX)));
+    }
+
+    #[test]
+    fn the_machine_halts_at_the_first_epoch_at_or_after_the_knob() {
+        let knob = Some(Epoch(3));
+        assert!(!halt_is_due(knob, Epoch(1)));
+        assert!(!halt_is_due(knob, Epoch(2)));
+        assert!(halt_is_due(knob, Epoch(3)));
+        // Epoch 3 was written by a commit that failed and was never acknowledged.
+        assert!(halt_is_due(knob, Epoch(4)));
+        assert!(halt_is_due(Some(Epoch(0)), Epoch(1)));
     }
 }

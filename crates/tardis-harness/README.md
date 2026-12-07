@@ -32,7 +32,7 @@ without sign or leading zeros:
 | `TICK <counter>` | The task counted |
 | `COMMIT <epoch> <counter>` | Printed only after the last flush of the commit returned |
 | `RESUME <epoch> <counter>` or `NO VALID CHECKPOINT` | Exactly one of them at boot, before any `TICK` |
-| `HALT <epoch>` | Clean stop after acknowledging the epoch in `opt/tardis/halt_after_epoch` |
+| `HALT <epoch>` | Clean stop after the first acknowledged commit whose epoch is the one in `opt/tardis/halt_after_epoch` or later; `<epoch>` is the epoch acknowledged |
 | `# <text>` | Diagnostics; the checkers read the three kinds below and ignore the rest |
 
 What the tests require beyond those shapes:
@@ -94,6 +94,7 @@ of the transcript.
 | Both slots damaged | `fault::both_slots_damaged` |
 | Failed commit | `fault::a_failed_commit_is_not_acknowledged` |
 | One failed flush | `fault::commits_resume_after_one_failed_flush` |
+| Halt epoch skipped | `fault::the_halt_knob_survives_a_skipped_epoch` |
 | Headers wiped, first commit cut | `fault::both_slots_damaged` (the `both-headers-zero` case), `kill::inside_first_commit` |
 | A boot that dies | `kill::anywhere` judges it; shown by `tests/model`, `a_machine_that_dies_at_boot_fails_the_kill_schedules` |
 | Unexplained fresh start | `kill::anywhere`, and every scenario that calls the checkers |
@@ -106,7 +107,7 @@ take a picture through QMP.
 Every scenario also runs in `tests/model` against the model machine, and each defect a
 scenario was written for is shown there by a model machine that has it
 (`TARDIS_MODEL_FAULT`): `retry-same-epoch`, `ack-failed-commit`, `die-on-resume`,
-`unexplained-fresh-start`, `forget-checkpoint`, `early-ack`.
+`unexplained-fresh-start`, `forget-checkpoint`, `early-ack`, `halt-at-exact-epoch`.
 
 `kill::anywhere` and `kill::epochs_never_regress` judge the same schedules, which are run
 once. The module documentation of `tests/qemu/main.rs` lists the environment variables

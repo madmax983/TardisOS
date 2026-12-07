@@ -193,6 +193,14 @@ mod fault {
         let (rig, dir) = (rig(), scratch());
         pass(scenarios::commits_resume_after_one_failed_flush(&rig, dir.path()).await);
     }
+
+    /// RED table: halt epoch skipped. The halt knob names the epoch a failed final
+    /// flush left unacknowledged; the kernel halts at the next acknowledged commit.
+    #[tokio::test]
+    async fn the_halt_knob_survives_a_skipped_epoch() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::the_halt_knob_survives_a_skipped_epoch(&rig, dir.path()).await);
+    }
 }
 
 mod determinism {

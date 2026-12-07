@@ -44,8 +44,8 @@ pub const MODEL_TICK_MICROS_ENV: &str = "TARDIS_MODEL_TICK_MICROS";
 pub const MODEL_WRITE_MICROS_ENV: &str = "TARDIS_MODEL_WRITE_MICROS";
 
 /// Environment variable: the name of a [`ModelFault`]: `forget-checkpoint`,
-/// `early-ack`, `ack-failed-commit`, `retry-same-epoch`, `die-on-resume` or
-/// `unexplained-fresh-start`.
+/// `early-ack`, `ack-failed-commit`, `retry-same-epoch`, `die-on-resume`,
+/// `unexplained-fresh-start` or `halt-at-exact-epoch`.
 pub const MODEL_FAULT_ENV: &str = "TARDIS_MODEL_FAULT";
 
 /// The exit code after `HALT`, as the `isa-debug-exit` device produces for the value
@@ -77,6 +77,9 @@ pub enum ModelFault {
     DieOnResume,
     /// After `NO VALID CHECKPOINT`, say neither `blank` nor `damaged`.
     UnexplainedFreshStart,
+    /// Halt only after acknowledging exactly the epoch of the halt knob. When a failed
+    /// commit made the acknowledgements skip that epoch, the model never halts.
+    HaltAtExactEpoch,
 }
 
 /// How the model is run.
@@ -84,7 +87,7 @@ pub enum ModelFault {
 pub struct ModelConfig {
     /// The disk image.
     pub disk: PathBuf,
-    /// Stop after acknowledging this epoch.
+    /// Stop after the first acknowledged commit whose epoch is this one or later.
     pub halt_after_epoch: Option<Epoch>,
     /// Ticks between two commits, counted from boot.
     pub interval: NonZeroU64,
@@ -193,6 +196,7 @@ impl ModelConfig {
             Some("retry-same-epoch") => Some(ModelFault::RetrySameEpoch),
             Some("die-on-resume") => Some(ModelFault::DieOnResume),
             Some("unexplained-fresh-start") => Some(ModelFault::UnexplainedFreshStart),
+            Some("halt-at-exact-epoch") => Some(ModelFault::HaltAtExactEpoch),
             Some(other) => bail!("{MODEL_FAULT_ENV}={other:?} names no fault"),
         };
         Ok(Self {
@@ -204,6 +208,21 @@ impl ModelConfig {
             fault,
             disk_fault,
             max_ticks: None,
+        })
+    }
+}
+
+impl ModelConfig {
+    /// Whether the model halts after acknowledging `acknowledged`: when its epoch is the
+    /// halt knob's or later. The knob's epoch itself may have been skipped after a
+    /// failed commit, which a model with [`ModelFault::HaltAtExactEpoch`] ignores.
+    fn halt_is_due(&self, acknowledged: Epoch) -> bool {
+        self.halt_after_epoch.is_some_and(|halt_after| {
+            if self.fault == Some(ModelFault::HaltAtExactEpoch) {
+                acknowledged == halt_after
+            } else {
+                acknowledged >= halt_after
+            }
         })
     }
 }
@@ -382,7 +401,7 @@ pub fn run(config: &ModelConfig, serial: &mut impl Write) -> Result<ModelExit> {
         if !acknowledged {
             continue;
         }
-        if config.halt_after_epoch == Some(next) {
+        if config.halt_is_due(next) {
             print(serial, &SerialEvent::Halt(next))?;
             return Ok(ModelExit::Halted(next));
         }
@@ -464,6 +483,10 @@ mod tests {
         let forget = |name: &str| (name == MODEL_FAULT_ENV).then(|| "forget-checkpoint".to_owned());
         let config = ModelConfig::from_command_line(&args, forget).unwrap();
         assert_eq!(config.fault, Some(ModelFault::ForgetCheckpoint));
+        let exact =
+            |name: &str| (name == MODEL_FAULT_ENV).then(|| "halt-at-exact-epoch".to_owned());
+        let config = ModelConfig::from_command_line(&args, exact).unwrap();
+        assert_eq!(config.fault, Some(ModelFault::HaltAtExactEpoch));
         let empty = |name: &str| (name == MODEL_FAULT_ENV).then(String::new);
         assert_eq!(
             ModelConfig::from_command_line(&args, empty).unwrap().fault,
@@ -609,6 +632,38 @@ mod tests {
         let (_, lines) = run_model(&config);
         assert_eq!(lines[0], "RESUME 2 3");
         assert_eq!(lines[lines.len() - 2], "COMMIT 3 6");
+    }
+
+    #[test]
+    fn the_model_halts_at_the_first_epoch_at_or_after_the_knob() {
+        let (_dir, disk) = blank();
+        let mut config = config(&disk);
+        config.halt_after_epoch = Some(Epoch(1));
+        run_model(&config);
+
+        // The final flush of the first commit fails: epoch 2 is on the device and is
+        // never acknowledged, and the knob names it.
+        config.halt_after_epoch = Some(Epoch(2));
+        config.disk_fault = Some(DiskFault::FlushFailsOnce(
+            std::num::NonZeroU32::new(3).unwrap(),
+        ));
+        let (exit, lines) = run_model(&config);
+        assert_eq!(exit, ModelExit::Halted(Epoch(3)));
+        assert_eq!(&lines[lines.len() - 2..], ["COMMIT 3 9", "HALT 3"]);
+        assert!(!lines.iter().any(|line| line.starts_with("COMMIT 2 ")));
+
+        // A knob below the epoch on the device: the first commit halts.
+        config.disk_fault = None;
+        config.halt_after_epoch = Some(Epoch(1));
+        assert_eq!(run_model(&config).0, ModelExit::Halted(Epoch(4)));
+
+        // The faulty model waits for the knob's epoch itself.
+        config.fault = Some(ModelFault::HaltAtExactEpoch);
+        config.max_ticks = Some(9);
+        assert_eq!(run_model(&config).0, ModelExit::OutOfTicks);
+        config.halt_after_epoch = Some(Epoch(8));
+        config.max_ticks = None;
+        assert_eq!(run_model(&config).0, ModelExit::Halted(Epoch(8)));
     }
 
     #[test]

@@ -29,8 +29,9 @@ in ring 0.
   kernel's `build.rs` and `scripts/make-disk.sh`. A blank image is all zeros.
 - The QEMU command line is in `crates/tardis-harness/src/qemu.rs` and pinned by a unit
   test there. The determinism flags come from the ADR; do not change them casually.
-- Test knob: `fw_cfg` item `opt/tardis/halt_after_epoch`. It must never influence
-  checkpoint bytes.
+- Test knob: `fw_cfg` item `opt/tardis/halt_after_epoch`. The kernel halts after the
+  first acknowledged commit whose epoch is the knob's or later (a failed commit can
+  make `COMMIT` skip the knob's epoch). It must never influence checkpoint bytes.
 
 ## Commands
 

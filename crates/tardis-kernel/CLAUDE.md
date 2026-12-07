@@ -24,7 +24,8 @@ measurement and the surprises.
 - Nothing derived from the virtual clock (`rdtsc`, the timer count, poll counts of the
   block driver) may enter a checkpoint, and neither may any kernel state: heap pointers,
   virtio ring indices, anything read from `fw_cfg`. The `halt_after_epoch` knob may only
-  decide whether to stop after a commit.
+  decide whether to stop after a commit (`machine::halt_is_due`: the acknowledged epoch
+  is the knob's or later, not equal to it, because `COMMIT` can skip an epoch).
 - The trigger is the local APIC timer in one-shot mode, behind `trigger::StepTrigger`.
   It is armed in `task::enter` and nowhere else. Every way into the task goes through
   `task::enter`: first start, after a commit, after recovery. If you add or remove an

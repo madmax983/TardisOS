@@ -139,7 +139,7 @@ shared with `tardis-harness`:
 | `RESUME <epoch> <counter>` or `NO VALID CHECKPOINT` | Exactly one, at boot |
 | `TICK <counter>` | One per count of the task, printed when the task is next stopped, before that stop's commit |
 | `COMMIT <epoch> <counter>` | Only after the final flush of a commit returned |
-| `HALT <epoch>` | Right after `COMMIT` for the epoch named by `opt/tardis/halt_after_epoch`; then the kernel leaves QEMU without starting another commit |
+| `HALT <epoch>` | Right after the first `COMMIT` whose epoch is the one named by `opt/tardis/halt_after_epoch` or later (after a `# COMMIT FAILED` the named epoch itself may be skipped); then the kernel leaves QEMU without starting another commit |
 | `# ...` | Diagnostics; anything else the kernel prints starts with `# ` |
 
 `TICK` lines arrive in groups, one group per checkpoint interval: the task has no serial

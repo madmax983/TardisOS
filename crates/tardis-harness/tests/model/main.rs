@@ -160,6 +160,14 @@ async fn commits_resume_after_one_failed_flush() {
 }
 
 #[tokio::test]
+async fn the_halt_knob_survives_a_skipped_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::the_halt_knob_survives_a_skipped_epoch(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn determinism() {
     let dir = tempfile::tempdir().unwrap();
     let rig = rig(dir.path(), &[]);
@@ -391,6 +399,22 @@ async fn a_machine_that_retries_the_unacknowledged_epoch_is_caught() {
     assert!(
         message.contains("flush 3 of the boot failed")
             && message.contains("more than one commit was reported as failed"),
+        "{message}"
+    );
+}
+
+/// The defect: the halt knob is compared for equality, so a machine whose commits
+/// skipped the knob's epoch never halts.
+#[tokio::test]
+async fn a_machine_that_halts_only_at_the_exact_epoch_is_caught() {
+    let dir = tempfile::tempdir().unwrap();
+    let faulty = rig(dir.path(), &[(MODEL_FAULT_ENV, "halt-at-exact-epoch")]);
+    let error = scenarios::the_halt_knob_survives_a_skipped_epoch(&faulty, dir.path())
+        .await
+        .unwrap_err();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("flush 3 of the boot failed") && message.contains("went on past it"),
         "{message}"
     );
 }

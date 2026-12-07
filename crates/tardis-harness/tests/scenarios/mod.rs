@@ -925,6 +925,100 @@ pub async fn commits_resume_after_one_failed_flush(rig: &Rig, dir: &Path) -> Res
     Ok(())
 }
 
+/// `COMMIT` lines a boot that must halt is allowed before the harness kills it. A
+/// machine that halts as asked prints one; a machine that missed its halt epoch would
+/// otherwise run until the boot timeout.
+const COMMITS_BEFORE_A_MISSED_HALT: NonZeroU32 = NonZeroU32::new(3).unwrap();
+
+/// A boot that must end with `HALT` at its first `COMMIT`, with whatever `fault`.
+async fn boot_that_must_halt(
+    session: &BootSession,
+    knob: Epoch,
+    fault: Option<DiskFault>,
+    expected: Epoch,
+    what: &str,
+) -> Result<BootTranscript> {
+    let request = BootRequest {
+        kill: KillPlan::at_event(EventKind::Commit, COMMITS_BEFORE_A_MISSED_HALT),
+        halt_after_epoch: Some(knob),
+        screendump: None,
+        disk_fault: fault,
+    };
+    let boot = session.boot(&request).await?;
+    ensure!(
+        boot.end != BootEnd::Killed,
+        "{what}: the machine was asked to halt after epoch {knob} and went on past it; \
+         it must halt at the first acknowledged commit whose epoch is {knob} or later: {}",
+        boot.summary()
+    );
+    ensure_commits(&boot, expected.0, expected.0).with_context(|| what.to_owned())?;
+    ensure_halted(&boot, expected).with_context(|| what.to_owned())?;
+    Ok(boot)
+}
+
+/// The halt knob names an epoch that is never acknowledged, and the machine halts all
+/// the same: at the first acknowledged commit whose epoch is the knob's or later.
+///
+/// The final flush of the boot's first commit fails. The checkpoint of that commit is
+/// on the device, unacknowledged, and the next `COMMIT` is for the epoch after it. The
+/// knob asks for the skipped epoch. A machine that compares the knob for equality
+/// never sees that epoch acknowledged and runs for ever.
+///
+/// Two more boots: a failed first flush, where no epoch is skipped and the knob's epoch
+/// is acknowledged one stop later, and a knob below the epoch the boot resumes from.
+pub async fn the_halt_knob_survives_a_skipped_epoch(rig: &Rig, dir: &Path) -> Result<()> {
+    let base = two_epochs(rig, dir, "halt-base.img").await?;
+    let (epoch, counter) = *base.commits.last().context("no commit")?;
+    let knob = Epoch(epoch.0 + 1);
+    for (nth, expected) in [(3_u32, Epoch(epoch.0 + 2)), (1, knob)] {
+        let fault = DiskFault::FlushFailsOnce(NonZeroU32::new(nth).context("nth is 0")?);
+        let disk = base
+            .session
+            .disk()
+            .copy_to(dir.join(format!("halt-{nth}.img")))?;
+        let session = rig.session(disk);
+        let what = format!("flush {nth} of the boot failed, halt after epoch {knob}");
+        let failing = boot_that_must_halt(&session, knob, Some(fault), expected, &what).await?;
+        ensure!(
+            report(&failing)? == &SerialEvent::Resume { epoch, counter },
+            "{what}: expected RESUME {epoch} {counter}: {}",
+            failing.summary()
+        );
+        ensure!(
+            failing
+                .events
+                .iter()
+                .filter(|e| is_commit_failure(e))
+                .count()
+                == 1,
+            "{what}: expected one failed commit: {}",
+            failing.summary()
+        );
+        let recovered = session
+            .disk()
+            .recover()?
+            .context("the checkpoint is gone")?;
+        ensure!(
+            recovered.1.epoch == expected,
+            "{what}: the image holds epoch {}, the machine halted after {expected}",
+            recovered.1.epoch
+        );
+
+        // A knob below what the device already holds: the first commit halts.
+        let after = Epoch(expected.0 + 1);
+        let what = format!("resumed from epoch {expected}, halt after epoch 1");
+        let late = boot_that_must_halt(&session, Epoch(1), None, after, &what).await?;
+        ensure!(
+            matches!(report(&late)?, SerialEvent::Resume { epoch, .. } if *epoch == expected),
+            "{what}: expected RESUME {expected}: {}",
+            late.summary()
+        );
+        ensure_no_violations(&[base.boot.clone(), failing, late]).with_context(|| what.clone())?;
+        std::fs::remove_file(session.disk().path())?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------
 // Determinism
 // ---------------------------------------------------------------------------------------

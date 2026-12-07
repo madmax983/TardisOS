@@ -91,6 +91,10 @@ later of the two; the first flush of that `commit_exec` makes what was read dura
 every other case. The first version asked for the same epoch again, which
 `commit_exec` refuses with `EpochNotNewer` forever (**measured** with `blkdebug`
 failing one flush; regression test `fault::commits_resume_after_one_failed_flush`).
+Because an epoch can be skipped, the test knob `halt_after_epoch` is not compared for
+equality: the kernel halts after the first acknowledged commit whose epoch is the
+knob's or later (regression test `fault::the_halt_knob_survives_a_skipped_epoch`; the
+first version never halted when the knob named the skipped epoch).
 
 Across commits the two slots swap roles. Each state names what recovery returns.
 

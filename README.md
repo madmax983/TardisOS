@@ -1,0 +1,162 @@
+# TardisOS
+
+An operating system whose state survives the plug. Milestone 0, "The Counter That
+Survives the Plug", proves the persistence core end to end: a kernel boots under QEMU,
+runs a task that counts, and resumes that task from a committed checkpoint after power is
+cut at any instant.
+
+- Design: [`docs/milestone-0.md`](docs/milestone-0.md)
+- Decisions and checked tool facts: [`docs/adr/0001-milestone-0-decisions.md`](docs/adr/0001-milestone-0-decisions.md)
+
+## The demo
+
+```sh
+scripts/build-kernel.sh            # kernel + ISO at ${CARGO_TARGET_DIR:-target}/tardis/tardis.iso
+scripts/make-disk.sh /tmp/slots.img
+```
+
+Boot it, watch the counter climb, kill QEMU at any moment (Ctrl-C or `kill -9`), and
+boot the same image again:
+
+```sh
+qemu-system-x86_64 -accel tcg -smp 1 -cpu qemu64 \
+  -icount shift=0,sleep=off,align=off -rtc base=2026-01-01T00:00:00,clock=vm \
+  -nodefaults -display none -no-reboot -machine pc -m 128M -vga std \
+  -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04 -boot d \
+  -drive file=${CARGO_TARGET_DIR:-target}/tardis/tardis.iso,format=raw,if=ide,index=2,media=cdrom,readonly=on \
+  -drive file=/tmp/slots.img,format=raw,if=none,id=disk0,cache=writethrough \
+  -device virtio-blk-pci,drive=disk0
+```
+
+```text
+NO VALID CHECKPOINT                     RESUME 3 28
+# DISK BLANK: ...                       # RESUMED from slot A: ...
+TICK 1                                  TICK 29
+...                 -- kill -->         ...
+COMMIT 3 28                             COMMIT 4 38
+```
+
+Replace `-display none` with `-display gtk` (or take a screendump through QMP) to see the
+counter and the epoch on the framebuffer. The serial line is the test oracle.
+
+| QEMU flag | Why |
+|---|---|
+| `-accel tcg -smp 1 -icount shift=0,sleep=off,align=off` | The virtual clock is the instruction count, so the checkpoint trigger counts instructions |
+| `-cpu qemu64`, `-rtc ...,clock=vm`, `-nodefaults` | Nothing in the machine depends on the host or on wall-clock time |
+| `-drive ...,format=raw,cache=writethrough` + `virtio-blk-pci` | The checkpoint device: a guest flush is an `fdatasync` of the image |
+| `-vga std` | Limine hands the kernel a framebuffer |
+| `-device isa-debug-exit,...` | A clean stop for tests (`HALT <epoch>`, exit status 33) |
+| `-fw_cfg name=opt/tardis/halt_after_epoch,string=K` | Optional test knob: stop after committing epoch K |
+
+## Crates
+
+| Crate | Role | Checked by |
+|---|---|---|
+| [`crates/tardis-slot`](crates/tardis-slot/README.md) | Two-slot checkpoint storage: codec, `recover_exec`, `commit_exec`, the `BlockDevice` trait. `no_std` | Verus proofs, host tests against a tearing device, fuzzing |
+| [`crates/tardis-kernel`](crates/tardis-kernel/README.md) | The kernel: boot, serial, virtio-blk, the counter task, the instruction-count trigger, commit and recovery, the framebuffer | Booted under QEMU by the harness |
+| [`crates/tardis-harness`](crates/tardis-harness) | QEMU launcher, kill scheduler, serial parser, image corrupter, property checkers | Its own unit tests and a model machine |
+
+```mermaid
+flowchart LR
+    subgraph host [Host]
+        H[tardis-harness<br/>launch, kill, corrupt, check]
+        IMG[(slot image<br/>slot A, slot B)]
+    end
+    subgraph qemu [QEMU, instruction counting]
+        subgraph kernel [tardis-kernel]
+            T[counter task<br/>own pages and stack]
+            TR[trigger<br/>N machine steps]
+            M[machine<br/>stop, commit, resume]
+            S[tardis-slot<br/>verified commit and recovery]
+            V[virtio-blk driver]
+        end
+    end
+    TR -- interrupt --> M
+    M -- pages + registers --> S
+    S -- BlockDevice --> V
+    V -- write, flush --> IMG
+    M -- resume --> T
+    kernel -- serial: TICK, COMMIT, RESUME --> H
+    H -- SIGKILL, damage --> IMG
+```
+
+### Data flow of one checkpoint, and of a recovery
+
+```mermaid
+flowchart TD
+    A[Task runs exactly N instructions] --> B[Trigger interrupt, on its own stack]
+    B --> C[Registers from the interrupt frame]
+    C --> D[Print TICK for each line the task published]
+    D --> E[Cells: context + code, state, ring, stack pages<br/>ascending cell ids, epoch + 1]
+    E --> F[tardis_slot::commit_exec:<br/>payload into the older slot, flush, header, flush]
+    F -->|Ok| G[COMMIT epoch counter]
+    F -->|Err| X[# COMMIT FAILED, not acknowledged]
+    G --> A
+    X --> A
+    K((kill at any instant)) -.-> R
+    R[Boot: tardis_slot::recover_exec] -->|valid slot, highest epoch| P[Restore pages and registers<br/>RESUME epoch counter]
+    R -->|no valid slot| Z[NO VALID CHECKPOINT + what the device looked like<br/>fresh task, epoch 0]
+    P --> A
+    Z --> A
+```
+
+## Build, verify, test
+
+Stable Rust is pinned by `rust-toolchain.toml` (with the `x86_64-unknown-none` target).
+The kernel ISO needs `xorriso`, the `limine` host tool and the Limine v8 BIOS binaries
+(`LIMINE_DIR`, see `scripts/build-kernel.sh`); the QEMU tests need `qemu-system-x86_64`.
+
+```sh
+# Formatting and lints (pedantic and nursery are errors)
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo clippy -p tardis-kernel --target x86_64-unknown-none -- -D warnings
+
+# Proofs (needs Verus 0.2026.12.06)
+scripts/verify.sh
+
+# Host tests: the slot crate, the harness, and the scenarios against a model machine
+cargo test -p tardis-slot
+cargo test -p tardis-harness --lib --test model
+
+# The kernel under QEMU: every QEMU row of the RED table
+scripts/build-kernel.sh
+cargo test -p tardis-harness --test qemu
+```
+
+A bare `cargo test` runs all of the above test binaries, so it needs the ISO. Do not pass
+`--workspace` to host commands: the kernel only builds for `x86_64-unknown-none`.
+
+Longer runs:
+
+```sh
+# 1,000 kill schedules, resumable, in ten parts
+for part in 0 1 2 3 4 5 6 7 8 9; do
+  TARDIS_KILL_SEED=$part TARDIS_KILL_SCHEDULES=100 TARDIS_KILL_LOG=$PWD/kill-schedules.log \
+    cargo test -p tardis-harness --test qemu kill -- --nocapture || break
+done
+grep -c '^ok seed=' kill-schedules.log
+
+# Determinism against the committed digests (the two-host check)
+cargo test -p tardis-harness --test qemu determinism
+```
+
+`TARDIS_N=<steps> scripts/build-kernel.sh` builds a kernel with another checkpoint
+interval (default 10,000,000 instructions).
+
+## Where the proofs and the evidence live
+
+| Claim | Where |
+|---|---|
+| At every instant of a commit one slot holds a complete checkpoint; recovery returns the old or the new one, never a blend; epochs never go back; an acknowledged commit stays durable | Verus: `crates/tardis-slot/src/proofs.rs`, `refine.rs`, `slot.rs` |
+| Equal checkpoints encode to equal bytes | Verus: `crates/tardis-slot/src/codec.rs` (`encode_canonical`) |
+| What is assumed, not proved | `crates/tardis-slot/src/axioms.rs` |
+| The counter resumes at or after the last acknowledged commit, resets only when nothing was committed, survives damage to one slot, reports damage to both | QEMU tests: `crates/tardis-harness/tests/qemu`, scenarios in `tests/scenarios` |
+| Two runs give byte-identical slots; so does a run with a reboot in the middle | `determinism::*` in the same tests, and `tests/golden/slots-epoch-4.txt` |
+| The trigger interrupts after exactly N instructions of the task | Measured: `crates/tardis-kernel/README.md`, "Timer determinism" and "The trigger and the commit" |
+
+## Status
+
+See the definition of done in [`docs/milestone-0.md`](docs/milestone-0.md). Not done or
+not shown yet: the determinism test on a second host, the 1,000-schedule kill run, the
+one-hour fuzz run, a recorded demo, and a first run of the CI workflow.

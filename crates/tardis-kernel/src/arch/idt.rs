@@ -12,8 +12,9 @@
 //!   bug, not noise.
 //!
 //! The frame holds the complete register context of the interrupted code and the handler
-//! may modify it; `isr_common` restores from the frame. This is the hook the checkpoint
-//! trigger uses to stop and later resume the task.
+//! may modify it; `isr_common` restores from the frame. The checkpoint trigger reads the
+//! task's context from the frame and does not return through `isr_common`: it resumes
+//! the task through `task::enter`, the one path on which the trigger is armed.
 use core::arch::{asm, global_asm};
 use core::mem::size_of;
 use core::sync::atomic::{AtomicPtr, Ordering};
@@ -225,6 +226,22 @@ pub unsafe fn init() {
 /// handler for one has no effect.
 pub fn set_handler(vector: Vector, handler: Handler) {
     HANDLERS[usize::from(vector.0)].store(handler as *mut (), Ordering::SeqCst);
+}
+
+/// Makes `vector` switch to interrupt stack `ist` (1-based index into the TSS) on entry,
+/// whatever stack the interrupted code was on.
+///
+/// # Safety
+///
+/// Call after [`init`], with interrupts disabled, and with an `ist` whose stack
+/// [`super::gdt::init`] has set up.
+pub unsafe fn set_interrupt_stack(vector: Vector, ist: u8) {
+    let idt = IDT.as_ptr();
+    // SAFETY: interrupts are off (the caller's contract) and there is one CPU, so the
+    // gate is not in use while it is rewritten. The stub address does not change.
+    unsafe {
+        (*idt)[usize::from(vector.0)].ist = ist;
+    }
 }
 
 fn handler_for(vector: usize) -> Option<Handler> {

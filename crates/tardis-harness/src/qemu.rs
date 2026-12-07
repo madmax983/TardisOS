@@ -93,6 +93,28 @@ fn escape_commas(path: &Path) -> OsString {
     OsString::from_vec(escaped)
 }
 
+/// A fault QEMU injects into the checkpoint device, through its `blkdebug` driver.
+///
+/// A kill cannot make a device request fail, so the kernel's handling of a commit that
+/// returns an error needs a device that fails on purpose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskFault {
+    /// Every flush of the guest fails with an I/O error. Reads and writes succeed.
+    FlushFails,
+}
+
+impl DiskFault {
+    /// The `blkdebug` configuration that injects the fault.
+    #[must_use]
+    pub const fn blkdebug_config(self) -> &'static str {
+        match self {
+            Self::FlushFails => {
+                "[inject-error]\nevent = \"flush_to_disk\"\nerrno = \"5\"\nonce = \"off\"\n"
+            }
+        }
+    }
+}
+
 /// Everything that varies between two QEMU runs of the harness.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QemuConfig {
@@ -101,6 +123,7 @@ pub struct QemuConfig {
     disk: PathBuf,
     halt_after_epoch: Option<Epoch>,
     qmp_socket: Option<PathBuf>,
+    disk_fault: Option<DiskFault>,
     env: Vec<(OsString, OsString)>,
 }
 
@@ -115,8 +138,29 @@ impl QemuConfig {
             disk: disk.into(),
             halt_after_epoch: None,
             qmp_socket: None,
+            disk_fault: None,
             env: Vec::new(),
         }
+    }
+
+    /// Makes the checkpoint device fail as `fault` describes. `None` is a healthy
+    /// device.
+    ///
+    /// [`spawn`](Self::spawn) writes the `blkdebug` configuration to
+    /// [`blkdebug_config_path`](Self::blkdebug_config_path).
+    #[must_use]
+    pub const fn disk_fault(mut self, fault: Option<DiskFault>) -> Self {
+        self.disk_fault = fault;
+        self
+    }
+
+    /// Where the `blkdebug` configuration of a [`DiskFault`] is written: next to the
+    /// disk image, with `.blkdebug` appended to its name.
+    #[must_use]
+    pub fn blkdebug_config_path(&self) -> PathBuf {
+        let mut path = self.disk.clone().into_os_string();
+        path.push(".blkdebug");
+        PathBuf::from(path)
     }
 
     /// Runs `program` in place of QEMU. It receives the same command line.
@@ -210,6 +254,13 @@ impl QemuConfig {
         // The checkpoint device: a raw image, so a completed guest write is a completed
         // write to the file, and a guest flush is an fdatasync.
         let mut disk = OsString::from("file=");
+        if self.disk_fault.is_some() {
+            // `blkdebug:<configuration>:<image>` puts the fault injector under the raw
+            // format driver.
+            disk.push("blkdebug:");
+            disk.push(escape_commas(&self.blkdebug_config_path()));
+            disk.push(":");
+        }
         disk.push(escape_commas(&self.disk));
         disk.push(",format=raw,if=none,id=disk0,cache=writethrough");
         args.extend([
@@ -238,8 +289,20 @@ impl QemuConfig {
     ///
     /// # Errors
     ///
-    /// When the program cannot be started.
+    /// When the program cannot be started, or the configuration of a [`DiskFault`]
+    /// cannot be written.
     pub fn spawn(&self) -> Result<Machine> {
+        if let Some(fault) = self.disk_fault {
+            let config = self.blkdebug_config_path();
+            ensure!(
+                !config.as_os_str().as_bytes().contains(&b':'),
+                "a disk fault needs an image path without a colon, which separates the \
+                 parts of a blkdebug file name: {}",
+                self.disk.display()
+            );
+            std::fs::write(&config, fault.blkdebug_config())
+                .with_context(|| format!("writing {}", config.display()))?;
+        }
         let mut command = Command::new(&self.program);
         command
             .args(self.args())
@@ -378,6 +441,46 @@ mod tests {
             .ends_with("string=4")));
         assert!(!has_flag_value(&args, "-fw_cfg", OsStr::is_empty));
         assert!(!has_flag_value(&self::config().args(), "-qmp", |_| true));
+    }
+
+    #[test]
+    fn a_disk_fault_puts_blkdebug_under_the_image() {
+        let config = config().disk_fault(Some(DiskFault::FlushFails));
+        assert_eq!(
+            config.blkdebug_config_path(),
+            Path::new("/tmp/disk.img.blkdebug")
+        );
+        assert!(joined(&config).contains(
+            "-drive file=blkdebug:/tmp/disk.img.blkdebug:/tmp/disk.img,format=raw,if=none,\
+             id=disk0,cache=writethrough -device virtio-blk-pci,drive=disk0"
+        ));
+        assert_eq!(joined(&config.disk_fault(None)), joined(&self::config()));
+    }
+
+    #[tokio::test]
+    async fn a_disk_fault_writes_its_configuration_at_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().join("disk.img");
+        let faulty = QemuConfig::new("/tmp/t.iso", &disk)
+            .program("true")
+            .disk_fault(Some(DiskFault::FlushFails));
+        let machine = faulty.spawn().unwrap();
+        machine.wait().await.unwrap();
+        let text = std::fs::read_to_string(faulty.blkdebug_config_path()).unwrap();
+        assert!(text.starts_with("[inject-error]\n"));
+        assert!(text.contains("event = \"flush_to_disk\""));
+
+        let colon = QemuConfig::new("/tmp/t.iso", dir.path().join("a:b.img"))
+            .program("true")
+            .disk_fault(Some(DiskFault::FlushFails));
+        let message = colon.spawn().unwrap_err().to_string();
+        assert!(message.contains("without a colon"));
+
+        let nowhere = QemuConfig::new("/tmp/t.iso", "/no/such/dir/disk.img")
+            .program("true")
+            .disk_fault(Some(DiskFault::FlushFails));
+        let message = nowhere.spawn().unwrap_err().to_string();
+        assert!(message.contains("disk.img.blkdebug"));
     }
 
     #[test]

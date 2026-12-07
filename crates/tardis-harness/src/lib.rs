@@ -69,7 +69,7 @@ pub use image::{
     DEFAULT_SLOT_SECTORS,
 };
 pub use kill::{KillPlan, KillSchedule, KillTracker, ScheduleShape, Seed, SeededRng};
-pub use qemu::{default_iso_path, default_qemu_program, Machine, QemuConfig};
+pub use qemu::{default_iso_path, default_qemu_program, DiskFault, Machine, QemuConfig};
 pub use qmp::QmpClient;
 pub use serial::{parse_line, Counter, EventKind, LineSplitter, SerialEvent};
 pub use session::{BootEnd, BootRequest, BootSession, BootTranscript, Screendump};

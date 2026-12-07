@@ -18,8 +18,10 @@ impl ExitCode {
     pub const FAILURE: Self = Self(0x11);
 }
 
-/// Ends the QEMU process with `code`. On a machine without the device it halts the CPU.
+/// Ends the QEMU process with `code`, once the serial port has sent what was printed. On
+/// a machine without the device it halts the CPU.
 pub fn exit(code: ExitCode) -> ! {
+    crate::serial::wait_until_sent();
     // SAFETY: the port belongs to the debug-exit device; without that device the write
     // goes to an unassigned port and is ignored.
     unsafe {

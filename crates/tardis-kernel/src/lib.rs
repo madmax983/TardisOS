@@ -1,13 +1,15 @@
 //! The TardisOS kernel library: everything except the entry point.
 //!
-//! A `no_std` `x86_64` kernel booted by Limine and run under QEMU. This stage (build-order
-//! step 5 of `docs/milestone-0.md`) boots to a serial line, brings up the virtio-blk
-//! device behind `tardis_slot::BlockDevice`, runs recovery and reports what it found.
-//! The counter task, the checkpoint trigger and resumption build on it.
+//! A `no_std` `x86_64` kernel booted by Limine and run under QEMU (`docs/milestone-0.md`).
+//! It boots to a serial line, brings up the virtio-blk device behind
+//! `tardis_slot::BlockDevice`, runs recovery, and then runs one task, the counter,
+//! which it stops every N machine steps to commit a checkpoint of the task's pages and
+//! registers. After a power cut the next boot resumes that task where the last
+//! acknowledged checkpoint left it.
 //!
 //! The crate only builds for `x86_64-unknown-none`. The binary (`src/main.rs`) holds the
 //! entry point `kmain` and the Limine requests; this library holds the drivers, so that
-//! the API the next stage needs is public and documented.
+//! its API is public and documented.
 //!
 //! | Module | Contents |
 //! |---|---|
@@ -19,8 +21,11 @@
 //! | [`fw_cfg`] | The `opt/tardis/halt_after_epoch` test knob |
 //! | [`storage`] | Recovery at boot and the `NO VALID CHECKPOINT` report |
 //! | [`framebuffer`], [`font`] | Text on the framebuffer |
+//! | [`task`] | The counter task: its region, code, register context, and the resume path |
+//! | [`trigger`] | "N machine steps": the trigger boundary and the QEMU implementation |
+//! | [`machine`] | Start or resume the task; the stop-the-task commit |
 //! | [`config`] | Build-time settings: the checkpoint interval N, the slot size |
-//! | `selftest`, `timer_probe` | Optional features, off by default |
+//! | `timer_probe` | Optional feature, off by default |
 #![no_std]
 
 extern crate alloc;
@@ -33,15 +38,16 @@ pub mod font;
 pub mod framebuffer;
 pub mod fw_cfg;
 pub mod heap;
+pub mod machine;
 pub mod mem;
 mod panic;
 pub mod pci;
-#[cfg(feature = "selftest")]
-pub mod selftest;
 pub mod serial;
 pub mod storage;
+pub mod task;
 #[cfg(feature = "timer-probe")]
 pub mod timer_probe;
+pub mod trigger;
 pub mod virtio_blk;
 
 use tardis_slot::{CheckpointImage, Epoch, SlotId};

@@ -3,7 +3,9 @@
 //! Limine hands over its own GDT, which the protocol allows the bootloader to reclaim.
 //! The kernel loads one of its own: a kernel code segment, a kernel data segment and a
 //! TSS whose first interrupt stack is used for double faults and NMIs, so that those are
-//! reported even when the kernel stack is the thing that broke.
+//! reported even when the kernel stack is the thing that broke. The second interrupt
+//! stack is for the checkpoint trigger, which must not touch the stack of the task it
+//! interrupts.
 use core::arch::asm;
 use core::mem::size_of;
 
@@ -19,7 +21,16 @@ const TSS_SELECTOR: u16 = 0x18;
 /// Index (1-based, as the IDT encodes it) of the interrupt stack for fatal exceptions.
 pub const FATAL_IST: u8 = 1;
 
+/// Index (1-based) of the interrupt stack for the checkpoint trigger.
+///
+/// The trigger interrupts the task. Without a stack of its own the CPU would push the
+/// interrupt frame, and the kernel would run the whole commit, on the task's stack, and
+/// kernel bytes would end up in pages that are checkpointed.
+pub const TRIGGER_IST: u8 = 2;
+
 const FATAL_STACK_SIZE: usize = 16 * 1024;
+/// Encoding and hashing a checkpoint run on this stack.
+const TRIGGER_STACK_SIZE: usize = 128 * 1024;
 
 #[repr(C, packed)]
 struct Tss {
@@ -34,6 +45,9 @@ struct Tss {
 
 #[repr(C, align(16))]
 struct FatalStack([u8; FATAL_STACK_SIZE]);
+
+#[repr(C, align(16))]
+struct TriggerStack([u8; TRIGGER_STACK_SIZE]);
 
 #[repr(C, packed)]
 struct TablePointer {
@@ -53,6 +67,7 @@ static TSS: BootCell<Tss> = BootCell::new(Tss {
 });
 
 static FATAL_STACK: BootCell<FatalStack> = BootCell::new(FatalStack([0; FATAL_STACK_SIZE]));
+static TRIGGER_STACK: BootCell<TriggerStack> = BootCell::new(TriggerStack([0; TRIGGER_STACK_SIZE]));
 
 /// Null, kernel code (long mode), kernel data, and the two-entry TSS descriptor.
 static GDT: BootCell<[u64; 5]> =
@@ -71,6 +86,7 @@ const GDT_LIMIT: u16 = (size_of::<[u64; 5]>() - 1) as u16;
 pub unsafe fn init() {
     let tss = TSS.as_ptr();
     let stack_top = FATAL_STACK.as_ptr() as u64 + FATAL_STACK_SIZE as u64;
+    let trigger_stack_top = TRIGGER_STACK.as_ptr() as u64 + TRIGGER_STACK_SIZE as u64;
     let tss_base = tss as u64;
     let tss_limit = (size_of::<Tss>() - 1) as u64;
     let gdt = GDT.as_ptr();
@@ -79,6 +95,7 @@ pub unsafe fn init() {
     // descriptors just written, and the far return lands on the next instruction.
     unsafe {
         (*tss).ist[usize::from(FATAL_IST) - 1] = stack_top;
+        (*tss).ist[usize::from(TRIGGER_IST) - 1] = trigger_stack_top;
         // Available 64-bit TSS: type 0x9, present.
         (*gdt)[3] = (tss_limit & 0xffff)
             | ((tss_base & 0x00ff_ffff) << 16)

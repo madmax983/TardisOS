@@ -3,7 +3,7 @@
 #
 #   scripts/build-kernel.sh                      default build
 #   TARDIS_N=2000000 scripts/build-kernel.sh     another checkpoint interval (machine steps)
-#   scripts/build-kernel.sh --features selftest  extra arguments go to `cargo build`
+#   scripts/build-kernel.sh --features timer-probe  extra arguments go to `cargo build`
 #
 # Output: ${CARGO_TARGET_DIR:-target}/tardis/tardis.iso
 #

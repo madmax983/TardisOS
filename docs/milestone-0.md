@@ -265,6 +265,10 @@ The harness reads the kernel's serial output. The kernel prints `TICK <counter>`
 | Abandoned header reassembled | Regression (host) | Two commits in a row are cut in their header write, with every pair of tears. Recovery never returns the checkpoint of the first, abandoned commit. Found in review: a second header torn over the remnant of the first could complete it. |
 | Multi-crash enumeration | Regression (host) | Every crash of a commit, started from every device image that an earlier crashed commit leaves, three levels deep, recovers the pre-commit checkpoint or the new one. |
 | Retry without a reboot | Regression (host) | After a commit fails with a device error, a second commit without a reboot, cut anywhere, never loses the acknowledged checkpoint. Found in review: the retry planned on unflushed writes. |
+| Failed commit | Fault injection | Every flush of the device fails for one boot (QEMU `blkdebug`). The kernel keeps counting, prints `# COMMIT FAILED` and no `COMMIT`, and leaves the checkpoint on the image unchanged. The next boot resumes from it. |
+| Determinism across a reboot | Property | A run that stops cleanly at epoch 2 and is booted again to epoch 4 leaves the same image bytes as a run straight to epoch 4. |
+| Determinism of a re-commit | Property | After damage to the newer slot, the kernel resumes from the older epoch and commits the lost epoch again with the very same bytes. |
+| Golden digests | Property | The slots at epoch 4 match the digests committed in `crates/tardis-harness/tests/golden`, so two hosts can be compared without talking to each other. |
 | Geometry that does not fit | Regression (host) | A device reporting 0 sectors per slot, or so many that byte offsets overflow, is refused by recovery and commit with an error, without arithmetic overflow. |
 
 The kill-anywhere tests run QEMU with a write-through disk cache, so a completed flush in the guest is on the host image when the process dies.

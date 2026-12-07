@@ -17,10 +17,13 @@ use std::path::PathBuf;
 /// Default checkpoint interval in machine steps. See the README for how it was chosen.
 const DEFAULT_N: u64 = 10_000_000;
 
-/// The local APIC timer counts in a 32-bit register and fires `count + 1` steps after it
-/// is armed, so `N - 1` must fit the register and be at least 1.
+/// The local APIC timer counts in a 32-bit register and fires `count + 1` instructions
+/// after it is armed. The kernel arms it with `N - 1 + 16`, sixteen being the
+/// instructions of the resume path between the arming store and the task
+/// (`task::RESUME_PATH`), so that value must fit the register. The kernel checks the
+/// same thing again at boot with the real path length.
 const MIN_N: u64 = 2;
-const MAX_N: u64 = 1 << 32;
+const MAX_N: u64 = (1 << 32) - 16;
 
 /// Vectors for which the CPU pushes an error code.
 const HAS_ERROR_CODE: [u32; 10] = [8, 10, 11, 12, 13, 14, 17, 21, 29, 30];

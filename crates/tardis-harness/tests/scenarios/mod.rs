@@ -10,6 +10,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
@@ -18,7 +19,7 @@ use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRu
 use tardis_harness::image::ensure_no_checkpoint;
 use tardis_harness::{
     check_all, check_epochs_monotone, BootEnd, BootRequest, BootSession, BootTranscript,
-    CheckOptions, Counter, Damage, DiskImage, EventKind, KillPlan, KillSchedule, Region,
+    CheckOptions, Counter, Damage, DiskFault, DiskImage, EventKind, KillPlan, KillSchedule, Region,
     ScheduleLog, ScheduleOutcome, ScheduleShape, Seed, SerialEvent, SlotDigests, Violation,
     DEFAULT_GEOMETRY,
 };
@@ -449,6 +450,8 @@ struct TwoEpochs {
     older: SlotId,
     newer: SlotId,
     commits: Vec<(Epoch, Counter)>,
+    /// The boot that made the two commits.
+    boot: BootTranscript,
 }
 
 async fn two_epochs(rig: &Rig, dir: &Path, name: &str) -> Result<TwoEpochs> {
@@ -466,6 +469,7 @@ async fn two_epochs(rig: &Rig, dir: &Path, name: &str) -> Result<TwoEpochs> {
         older,
         newer,
         commits: commits(&boot),
+        boot,
     })
 }
 
@@ -626,6 +630,67 @@ pub async fn both_slots_damaged(rig: &Rig, dir: &Path) -> Result<()> {
         ensure_no_violations(&[boot])?;
     }
     Ok(())
+}
+
+/// `TICK` lines a boot with a failing device is given before it is killed. With the
+/// default checkpoint interval that is several intervals, so several commits fail.
+const TICKS_WITH_A_FAILING_DEVICE: NonZeroU32 = NonZeroU32::new(40).unwrap();
+
+/// A commit that fails is reported and never acknowledged.
+///
+/// Every flush of the checkpoint device fails for one boot. The kernel must keep
+/// counting, print no `COMMIT`, say `COMMIT FAILED` in a `# ` line, and leave the
+/// checkpoint on the device as it was. The next boot, on a healthy device, resumes from
+/// that checkpoint and commits the next epoch.
+pub async fn a_failed_commit_is_not_acknowledged(rig: &Rig, dir: &Path) -> Result<()> {
+    let base = two_epochs(rig, dir, "failing.img").await?;
+    let (epoch, counter) = *base.commits.last().context("no commit")?;
+    let disk = base.session.disk();
+    let good_bytes = disk.read_slot(base.newer)?;
+
+    let request = BootRequest::kill(KillPlan::at_event(
+        EventKind::Tick,
+        TICKS_WITH_A_FAILING_DEVICE,
+    ))
+    .with_disk_fault(DiskFault::FlushFails);
+    let failing = base.session.boot(&request).await?;
+    ensure!(
+        report(&failing)? == &SerialEvent::Resume { epoch, counter },
+        "expected RESUME {epoch} {counter}: {}",
+        failing.summary()
+    );
+    ensure!(
+        commits(&failing).is_empty(),
+        "a COMMIT was acknowledged although every flush failed: {}",
+        failing.summary()
+    );
+    ensure!(
+        diagnostic_says(&failing, "commit failed"),
+        "the failed commits were not reported in a `# ` line: {}",
+        failing.summary()
+    );
+    ensure!(
+        ticks(&failing).last().is_some_and(|tick| *tick > counter),
+        "the task did not keep counting: {}",
+        failing.summary()
+    );
+    let recovered = disk.recover()?.context("the checkpoint is gone")?;
+    ensure!(
+        recovered.1.epoch == epoch && disk.read_slot(base.newer)? == good_bytes,
+        "the failed commits changed the checkpoint: the image now holds epoch {}",
+        recovered.1.epoch
+    );
+
+    let next = Epoch(epoch.0 + 1);
+    let healthy = base.session.boot(&BootRequest::halt_after(next)).await?;
+    ensure!(
+        report(&healthy)? == &SerialEvent::Resume { epoch, counter },
+        "expected RESUME {epoch} {counter} on the healthy device: {}",
+        healthy.summary()
+    );
+    ensure_commits(&healthy, next.0, next.0)?;
+    ensure_halted(&healthy, next)?;
+    ensure_no_violations(&[base.boot.clone(), failing, healthy])
 }
 
 // ---------------------------------------------------------------------------------------

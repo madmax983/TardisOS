@@ -16,7 +16,9 @@ use tokio::time::Instant;
 
 use crate::image::DiskImage;
 use crate::kill::{KillPlan, KillSchedule, KillTracker};
-use crate::qemu::{default_iso_path, default_qemu_program, ensure_iso_exists, QemuConfig};
+use crate::qemu::{
+    default_iso_path, default_qemu_program, ensure_iso_exists, DiskFault, QemuConfig,
+};
 use crate::qmp::QmpClient;
 use crate::serial::{EventKind, LineSplitter, SerialEvent};
 
@@ -137,6 +139,8 @@ pub struct BootRequest {
     pub halt_after_epoch: Option<Epoch>,
     /// A picture to take on the way.
     pub screendump: Option<Screendump>,
+    /// A fault of the checkpoint device during this boot.
+    pub disk_fault: Option<DiskFault>,
 }
 
 impl BootRequest {
@@ -147,6 +151,7 @@ impl BootRequest {
             kill: plan,
             halt_after_epoch: None,
             screendump: None,
+            disk_fault: None,
         }
     }
 
@@ -157,7 +162,15 @@ impl BootRequest {
             kill: KillPlan::Never,
             halt_after_epoch: Some(epoch),
             screendump: None,
+            disk_fault: None,
         }
+    }
+
+    /// Makes the checkpoint device fail during the boot.
+    #[must_use]
+    pub const fn with_disk_fault(mut self, fault: DiskFault) -> Self {
+        self.disk_fault = Some(fault);
+        self
     }
 
     /// Adds a screendump to the boot.
@@ -249,6 +262,7 @@ impl BootSession {
         let mut config = QemuConfig::new(&self.iso, self.disk.path())
             .program(&self.program)
             .halt_after_epoch(request.halt_after_epoch)
+            .disk_fault(request.disk_fault)
             .qmp_socket(request.screendump.as_ref().map(|s| s.socket.clone()));
         for (key, value) in &self.env {
             config = config.env(key, value);
@@ -433,6 +447,13 @@ mod tests {
             file: "/tmp/a.ppm".into(),
             socket: "/tmp/q.sock".into(),
         };
+        assert_eq!(halt.disk_fault, None);
+        assert_eq!(
+            halt.clone()
+                .with_disk_fault(DiskFault::FlushFails)
+                .disk_fault,
+            Some(DiskFault::FlushFails)
+        );
         assert_eq!(halt.with_screendump(shot.clone()).screendump, Some(shot));
     }
 }

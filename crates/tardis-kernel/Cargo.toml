@@ -1,6 +1,6 @@
 [package]
 name = "tardis-kernel"
-description = "Bare-metal x86_64 kernel for TardisOS: boot, serial, virtio-blk behind the verified slot codec, one-shot timer, framebuffer."
+description = "Bare-metal x86_64 kernel for TardisOS: boot, serial, virtio-blk behind the verified slot codec, the counter task and its checkpoints."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,11 +26,6 @@ test = false
 bench = false
 
 [features]
-# Off by default. Commits one small checkpoint through `tardis_slot::commit_exec`, recovers
-# it, prints the result on `# SELFTEST` lines and leaves QEMU through isa-debug-exit. It
-# exists to exercise the block driver end to end until the counter task (build-order step
-# 6) does so for real; remove it then.
-selftest = []
 # Off by default. Runs the one-shot timer determinism measurement of ADR 0001 and prints
 # one `# TIMER-PROBE` line per sample.
 timer-probe = []

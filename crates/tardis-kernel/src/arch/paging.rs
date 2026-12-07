@@ -1,9 +1,11 @@
-//! Mapping device memory into the kernel's address space.
+//! Adding 4 KiB mappings to the kernel's address space.
 //!
 //! Limine's page tables stay in use. From base revision 3 on, the higher-half direct map
 //! covers RAM and the framebuffer only, so memory-mapped devices such as the local APIC
-//! need a mapping of their own. [`map_device_page`] adds 4 KiB pages to the live tables,
-//! taking any missing intermediate table from a small static pool.
+//! need a mapping of their own ([`map_device_page`]). The task's region must sit at
+//! virtual addresses that no build of the kernel moves, so its pages are mapped too
+//! ([`map_memory_page`]). Both add pages to the live tables, taking any missing
+//! intermediate table from a small static pool.
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -18,8 +20,8 @@ const CACHE_DISABLE: u64 = 1 << 4;
 const HUGE: u64 = 1 << 7;
 const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 
-/// Intermediate tables the kernel may add. One device page in an empty region needs
-/// three; the rest is head room for a few more regions.
+/// Intermediate tables the kernel may add. One page in an empty region needs three; the
+/// local APIC page and the task's region use three between them, the rest is head room.
 const POOL_TABLES: usize = 8;
 
 #[repr(C, align(4096))]
@@ -32,7 +34,7 @@ unsafe impl Sync for Table {}
 static POOL: [Table; POOL_TABLES] = [const { Table(UnsafeCell::new([0; ENTRIES])) }; POOL_TABLES];
 static POOL_USED: AtomicUsize = AtomicUsize::new(0);
 
-/// Why a device page could not be mapped.
+/// Why a page could not be mapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MapError {
     /// The virtual address is not page aligned.
@@ -63,6 +65,33 @@ pub enum MapError {
 /// alias), and `virt` must be an address the kernel uses for nothing else. Interrupts
 /// may be enabled, but no handler may map memory.
 pub unsafe fn map_device_page(phys: PhysAddr, virt: VirtAddr) -> Result<(), MapError> {
+    // SAFETY: the caller's contract is the one `map_page` asks for.
+    unsafe { map_page(phys, virt, WRITE_THROUGH | CACHE_DISABLE) }
+}
+
+/// Maps the 4 KiB page at `virt` to the page of RAM at `phys`: writable, executable,
+/// cached.
+///
+/// # Errors
+///
+/// As for [`map_device_page`].
+///
+/// # Safety
+///
+/// `phys` must be a page of RAM that the caller owns and reaches through no other
+/// mapping while this one is in use, and `virt` must be an address the kernel uses for
+/// nothing else. Interrupts may be enabled, but no handler may map memory.
+pub unsafe fn map_memory_page(phys: PhysAddr, virt: VirtAddr) -> Result<(), MapError> {
+    // SAFETY: the caller's contract is the one `map_page` asks for.
+    unsafe { map_page(phys, virt, 0) }
+}
+
+/// Maps `virt` to `phys`, present and writable, with the extra entry bits `attributes`.
+///
+/// # Safety
+///
+/// The contract of [`map_device_page`] or of [`map_memory_page`].
+unsafe fn map_page(phys: PhysAddr, virt: VirtAddr, attributes: u64) -> Result<(), MapError> {
     if virt.0 & 0xfff != 0 {
         return Err(MapError::Unaligned(virt));
     }
@@ -89,9 +118,7 @@ pub unsafe fn map_device_page(phys: PhysAddr, virt: VirtAddr) -> Result<(), MapE
         if entry.read_volatile() & PRESENT != 0 {
             return Err(MapError::AlreadyMapped(virt));
         }
-        entry.write_volatile(
-            (phys.0 & ADDRESS_MASK) | PRESENT | WRITABLE | WRITE_THROUGH | CACHE_DISABLE,
-        );
+        entry.write_volatile((phys.0 & ADDRESS_MASK) | PRESENT | WRITABLE | attributes);
     }
     invlpg(virt.0);
     Ok(())

@@ -7,10 +7,11 @@
 //! 3. Memory layout from Limine, the heap, the framebuffer.
 //! 4. The local APIC, mapped and with its timer masked.
 //! 5. The test knob `opt/tardis/halt_after_epoch` from `fw_cfg`.
-//! 6. virtio-blk, then recovery: `NO VALID CHECKPOINT` and a `# DISK` line, or a
-//!    `# CHECKPOINT` line for a valid slot.
-//! 7. Optional features `timer-probe` and `selftest`.
-//! 8. Idle.
+//! 6. virtio-blk, then recovery. Without a valid slot: `NO VALID CHECKPOINT` and a
+//!    `# DISK` line.
+//! 7. Optional feature `timer-probe`.
+//! 8. `machine::run`: load the task fresh, or restore it and print `RESUME`; then run it
+//!    and commit it every N steps. The kernel never comes back here.
 //!
 //! # Panics
 //!
@@ -25,6 +26,10 @@
 //! - recovery fails with a device error or an unusable geometry. Starting from epoch 0
 //!   on a device that could not be read would be the silent fresh start the design
 //!   forbids.
+//!
+//! `machine::run` has panics of its own, listed in its module documentation: a broken
+//! kernel image, a checkpoint that is valid on the device but is not a task of this
+//! kernel, and a trigger interrupt outside the task.
 #![no_std]
 #![no_main]
 
@@ -34,7 +39,7 @@ use tardis_kernel::arch;
 use tardis_kernel::arch::lapic::{Lapic, LAPIC_VIRT};
 use tardis_kernel::framebuffer::{Rgb, TextRow};
 use tardis_kernel::virtio_blk::VirtioBlk;
-use tardis_kernel::{config, fw_cfg, heap, mem, serial, serial_println, storage, Booted};
+use tardis_kernel::{config, fw_cfg, heap, machine, mem, serial, serial_println, storage, Booted};
 use tardis_slot::{BlockDevice, Epoch};
 
 /// The kernel entry point. Limine jumps here in 64-bit mode with interrupts disabled, on
@@ -121,21 +126,6 @@ extern "C" fn kmain() -> ! {
         Ok(recovered) => recovered,
         Err(error) => panic!("recovery: {error}"),
     };
-    if let Some((slot, image)) = &recovered {
-        let payload_bytes: usize = image.cells.iter().map(|(_, bytes)| bytes.len()).sum();
-        serial_println!(
-            "# CHECKPOINT slot={slot:?} epoch={} cells={} cell_bytes={payload_bytes}",
-            image.epoch,
-            image.cells.len()
-        );
-    }
-    if let Some(screen) = framebuffer.as_mut() {
-        let epoch = recovered
-            .as_ref()
-            .map_or(Epoch(0), |(_, image)| image.epoch);
-        screen.draw_labelled_number(TextRow(2), "EPOCH", epoch.0);
-    }
-
     #[allow(unused_mut)]
     let mut booted = Booted {
         lapic,
@@ -146,23 +136,9 @@ extern "C" fn kmain() -> ! {
     };
     #[cfg(feature = "timer-probe")]
     tardis_kernel::timer_probe::run(&mut booted);
-    finish(booted)
-}
-
-/// Runs the self-test and leaves QEMU with its verdict.
-#[cfg(feature = "selftest")]
-fn finish(mut booted: Booted) -> ! {
-    let verdict = tardis_kernel::selftest::run(&mut booted);
-    tardis_kernel::debug_exit::exit(verdict)
-}
-
-/// Nothing left to do until the counter task exists: say so and stop the CPU. The boot
-/// state is taken by value so that the device is not touched again.
-#[cfg(not(feature = "selftest"))]
-fn finish(booted: Booted) -> ! {
-    drop(booted);
-    serial_println!("# IDLE");
-    tardis_kernel::arch::cpu::halt_forever()
+    // SAFETY: the end of boot; interrupts have been off since Limine handed over, and
+    // the tables, the memory layout and the heap are set up above.
+    unsafe { machine::run(booted) }
 }
 
 /// Reads the `halt_after_epoch` knob and reports it. A knob that is present but

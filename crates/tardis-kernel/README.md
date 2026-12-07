@@ -5,19 +5,17 @@ QEMU. The design is in [`docs/milestone-0.md`](../../docs/milestone-0.md), the d
 and the checked tool facts in
 [`docs/adr/0001-milestone-0-decisions.md`](../../docs/adr/0001-milestone-0-decisions.md).
 
-**State: build-order step 5.** The kernel boots to a serial line, brings up virtio-blk
-behind `tardis_slot::BlockDevice`, runs the verified recovery and reports what it found.
-It has no task yet, so it never prints `TICK`, `COMMIT`, `RESUME` or `HALT`; on a disk
-with a valid checkpoint it prints a `# CHECKPOINT` line where `RESUME` will go. Steps 6
-to 8 (the counter task, the trigger, commit, resumption, the counter on screen) build on
-the modules below.
+It boots to a serial line, brings up virtio-blk behind `tardis_slot::BlockDevice`, runs
+the verified recovery, and then runs one task, the counter. Every N machine steps it
+stops the task and commits a checkpoint of the task's pages and registers. After a kill
+at any instant the next boot resumes the task from the last acknowledged checkpoint.
 
 ## Build
 
 ```sh
 scripts/build-kernel.sh                       # kernel + ISO at ${CARGO_TARGET_DIR:-target}/tardis/tardis.iso
 TARDIS_N=2000000 scripts/build-kernel.sh      # another checkpoint interval
-scripts/build-kernel.sh --features selftest   # extra arguments go to cargo build
+scripts/build-kernel.sh --features timer-probe   # extra arguments go to cargo build
 cargo build -p tardis-kernel --target x86_64-unknown-none --release   # the kernel only
 ```
 
@@ -27,7 +25,7 @@ Stable Rust (pinned by `rust-toolchain.toml`), target `x86_64-unknown-none`. The
 (a clone of the `v8.x-binary` branch of `limine-bootloader/limine`). The ISO is
 byte-identical for identical inputs (`SOURCE_DATE_EPOCH` is fixed).
 
-Lint, for each feature set:
+Lint, with and without the optional feature:
 
 ```sh
 cargo fmt --all --check
@@ -37,20 +35,22 @@ cargo clippy -p tardis-kernel --target x86_64-unknown-none --all-features -- -D 
 
 The crate is a workspace member but not a default member: host commands (`cargo test`,
 `cargo clippy --all-targets`) never see it, and it has no host tests. It is tested by
-booting it.
+booting it: `cargo test -p tardis-harness --test qemu`.
 
 ### Build-time settings
 
 | Setting | Where | Default | Meaning |
 |---|---|---|---|
-| `TARDIS_N` | environment, read by `build.rs` | `10000000` | Checkpoint interval N in machine steps, `2..=4294967296`. Exposed as `config::CHECKPOINT_INTERVAL`. |
+| `TARDIS_N` | environment, read by `build.rs` | `10000000` | Checkpoint interval N in machine steps, `2..=4294967280`. Exposed as `config::CHECKPOINT_INTERVAL`. |
 | slot size | `crates/tardis-harness/slot-sectors.txt` | `256` | Sectors per slot of a blank image. Exposed as `config::SLOT_SECTORS`. |
 
 N is fixed at build time because equal N and equal starting state must give byte-identical
 checkpoints. The default of ten million was chosen from a measurement: the development
 machine runs about 450 to 560 million instructions per second under
 `-icount shift=0` (2,000,000,000 instructions took 3.5 to 4.5 s with other jobs running),
-so one interval is about 20 ms of host time, a few tens of commits per second.
+so one interval is about 20 ms of host time. With the commit itself that gives about 45
+commits per second here. The task counts once per 1,050,020 steps, so the default N is
+nine or ten counts per checkpoint.
 
 The slot size has one source of truth, the harness's `slot-sectors.txt`, which
 `scripts/make-disk.sh` and the harness also read. The kernel works with the geometry of
@@ -71,21 +71,53 @@ qemu-system-x86_64 -accel tcg -smp 1 -cpu qemu64 \
 ```
 
 Optional: `-fw_cfg name=opt/tardis/halt_after_epoch,string=3` (the clean-stop knob) and
-`-qmp unix:/tmp/qmp.sock,server=on,wait=off` for screendumps. Boot to the last line takes
-about one second. The default build then idles; stop it with a kill.
+`-qmp unix:/tmp/qmp.sock,server=on,wait=off` for screendumps. Without the knob the
+machine runs until it is killed.
 
-A blank disk:
+### The demo
+
+```sh
+scripts/build-kernel.sh && scripts/make-disk.sh /tmp/slots.img
+# 1. Boot (command line above) and watch the counter climb on the serial line.
+# 2. Kill QEMU at any moment: Ctrl-C, or kill -9 from another terminal.
+# 3. Boot again with the same image: RESUME, and the counter goes on.
+```
+
+A blank disk, stopped after three commits:
 
 ```text
 # TardisOS kernel 0.1.0 N=10000000 slot_sectors=256
 # FRAMEBUFFER 1280x800 32 bpp
 # LAPIC mapped at 0xffffffffc0000000, timer one-shot, divide by 1
-# FWCFG opt/tardis/halt_after_epoch not set
+# FWCFG opt/tardis/halt_after_epoch=3
 # DISK virtio-blk at 00:03.0 io=0xc000 features=0x79006e54 capacity=512 slot_sectors=256
 NO VALID CHECKPOINT
 # DISK BLANK: all 512 sectors are zero; nothing was ever committed
-# IDLE
+# TASK starts at epoch 0, counter 0; a checkpoint every 10000000 steps
+TICK 1
+...
+TICK 9
+COMMIT 1 9
+TICK 10
+...
+TICK 28
+COMMIT 3 28
+HALT 3
 ```
+
+The next boot of the same disk:
+
+```text
+RESUME 3 28
+# RESUMED from slot A: 6 cells, rip=0xffffffffd0000059 rsp=0xffffffffd0005ff0
+# TASK resumes at epoch 3, counter 28; a checkpoint every 10000000 steps
+TICK 29
+...
+COMMIT 4 38
+```
+
+The screen shows `TARDISOS`, `N`, `EPOCH` and `COUNTER`; the last two are redrawn after
+every acknowledged commit.
 
 ## Serial contract
 
@@ -95,10 +127,16 @@ shared with `tardis-harness`:
 | Line | When |
 |---|---|
 | `RESUME <epoch> <counter>` or `NO VALID CHECKPOINT` | Exactly one, at boot |
-| `TICK <counter>` | As the task counts |
+| `TICK <counter>` | One per count of the task, printed when the task is next stopped, before that stop's commit |
 | `COMMIT <epoch> <counter>` | Only after the final flush of a commit returned |
 | `HALT <epoch>` | Right after `COMMIT` for the epoch named by `opt/tardis/halt_after_epoch`; then the kernel leaves QEMU without starting another commit |
 | `# ...` | Diagnostics; anything else the kernel prints starts with `# ` |
+
+`TICK` lines arrive in groups, one group per checkpoint interval: the task has no serial
+port, it publishes its lines in its own memory and the kernel prints them at each stop
+(see [The task](#the-task)). Every counter value a checkpoint holds was printed as a
+`TICK` before that checkpoint was written. A commit that fails prints
+`# COMMIT FAILED epoch <e> counter <c>: <reason>` and no `COMMIT`.
 
 `NO VALID CHECKPOINT` is always followed by one `# DISK` line that says what the device
 looked like. The kernel reads every sector to decide; it does not guess.
@@ -116,9 +154,11 @@ QEMU exit status (isa-debug-exit turns a write of `v` into status `(v << 1) | 1`
 | 33 | Clean stop (`debug_exit::ExitCode::SUCCESS`) |
 | 35 | `# PANIC`, `# EXCEPTION` or `# UNEXPECTED INTERRUPT` (`ExitCode::FAILURE`) |
 
-The kernel panics only where going on would risk a silent fresh start: an unusable
-bootloader hand-over, no local APIC, no usable block device, or a recovery that failed
-with a device error. `src/main.rs` lists the sites.
+The kernel panics only where going on would risk a silent fresh start or cannot work
+at all: an unusable bootloader hand-over, no local APIC, no usable block device, a
+recovery that failed with a device error, a checkpoint that is valid on the device but
+is not a task of this kernel's layout, and a trigger interrupt outside the task.
+`src/main.rs` and `src/machine.rs` list the sites.
 
 ## Boot flow
 
@@ -135,14 +175,95 @@ flowchart TD
     V --> R[storage::recover_and_report: tardis_slot::recover_exec]
     R -->|device error| P
     R -->|no valid slot| N[NO VALID CHECKPOINT + # DISK line]
-    R -->|valid slot| C[# CHECKPOINT line; RESUME from step 7 on]
-    N --> T{features}
-    C --> T
-    T -->|timer-probe| TP[# TIMER-PROBE lines]
-    T -->|selftest| ST[commit, recover, compare; exit 33 or 35]
-    T -->|default| I[# IDLE, hlt]
-    TP --> I
+    N --> FR[task::load_fresh: zero pages, copy the code]
+    R -->|valid slot| RS[task::restore: pages and registers]
+    RS -->|not a task of this kernel| P
+    RS --> RL[RESUME epoch counter]
+    FR --> E[task::enter: arm the trigger, iretq]
+    RL --> E
 ```
+
+With the `timer-probe` feature the `# TIMER-PROBE` lines are printed before the task is
+loaded.
+
+## The task
+
+The task is the durable computation. It lives in a region of its own at fixed virtual
+addresses, mapped by the kernel onto frames inside the kernel image:
+
+| Page | Address | Contents | In a checkpoint |
+|---|---|---|---|
+| 0 | `0xffff_ffff_d000_0000` | Code, copied from the kernel image at a fresh start | cell `0xffffffffd0000` |
+| 1 | `0xffff_ffff_d000_1000` | Counter (offset 0), work value (offset 8) | cell `0xffffffffd0001` |
+| 2 | `0xffff_ffff_d000_2000` | Line ring: the last 512 numbers printed | cell `0xffffffffd0002` |
+| 3 | `0xffff_ffff_d000_3000` | Unmapped guard page | no |
+| 4, 5 | `0xffff_ffff_d000_4000` | Stack | cells `0xffffffffd0004`, `0xffffffffd0005` |
+| | | Registers: 15 general-purpose, `RIP`, `RSP`, `RFLAGS`, 144 bytes | cell `0` |
+
+A page's cell id is its virtual page number, so the cells are in ascending order by
+construction. A checkpoint is 20,624 bytes of cells, which encode to a payload of 20,720
+bytes: 41 payload sectors and the header sector.
+
+- **The code is assembly** (`src/task.rs`), 28 instructions. It runs 150,000 rounds of a
+  multiply-add-xorshift over the work value, then prints the next number and counts it,
+  and repeats: 1,050,020 instructions per count. Because it is not compiled, and because
+  it runs from its own page, checkpoint bytes do not depend on the Rust compiler or on
+  where the linker puts things. The same image at epoch 4 came out byte-identical from
+  the default build, from a `timer-probe` build, and on a machine without a VGA card.
+- **Printing is one store.** The task writes the number into the ring and then stores it
+  to the counter cell. That store publishes the line and counts it at once, so no
+  checkpoint can hold a count without its line or a line without its count.
+- **The task has no serial port.** Serial output polls a device, which takes a number of
+  instructions that depends on the host. The kernel prints the published lines while
+  the task is stopped. While the task runs, nothing else runs.
+- **Segments and vector state** are not in the context. The task runs in the kernel's
+  flat ring-0 segments and uses no floating point.
+
+On recovery the cells are checked against this layout before any page is written: six
+cells with these ids and lengths, `RIP` inside the code page, `RSP` inside the stack and
+aligned, `RFLAGS` with interrupts on and nothing but arithmetic flags. A checkpoint that
+fails the check is refused with a panic; it is never replaced by a fresh start.
+
+## The trigger and the commit
+
+```mermaid
+sequenceDiagram
+    participant T as Task (its own pages and stack)
+    participant K as Kernel (trigger stack)
+    participant D as virtio-blk
+    K->>T: task::enter: arming store, 15 pops, iretq
+    Note over T: exactly N instructions
+    T-->>K: timer interrupt, on interrupt stack 2
+    K->>K: acknowledge, read registers from the frame
+    K->>K: print TICK for each new line
+    K->>K: image = context cell + 5 page cells, epoch + 1
+    K->>D: tardis_slot::commit_exec
+    D-->>K: Ok
+    K->>K: COMMIT epoch counter, screen, HALT if asked
+    K->>T: task::enter again
+```
+
+- `trigger::StepTrigger` is the boundary for "N machine steps". `LapicTrigger` is the
+  QEMU implementation: the one-shot timer measured below. Other hardware supplies
+  another implementation.
+- `task::enter` is the only way into the task, on first start, after a commit and after
+  recovery. Its second instruction is the arming store; sixteen instructions later the
+  task runs. The kernel writes `N - 1 + 16` to the timer, so the interrupt comes after
+  exactly N instructions of the task.
+- **Checked.** With `TARDIS_N=1050019` the first commit is `COMMIT 1 1`; with
+  `TARDIS_N=1050018` it is `COMMIT 1 0`. The store that counts is the task's
+  instruction number 1,050,019, so the interval is exact to the instruction. With
+  `TARDIS_N=2` the task still advances, two instructions per commit.
+- The timer vector uses its own interrupt stack (`gdt::TRIGGER_IST`). The CPU would
+  otherwise push the interrupt frame on the task's stack and the commit would run
+  there, leaving kernel bytes in checkpointed pages.
+- The handler does not return through the interrupt stub. It ends in `task::enter`, and
+  the next interrupt starts again at the top of the trigger stack.
+- A commit that fails is reported (`# COMMIT FAILED`), not acknowledged, and tried again
+  with the same epoch number at the next stop. Seen with QEMU's `blkdebug` failing every
+  flush: the task kept counting, no `COMMIT` was printed, and the checkpoint on the
+  image was unchanged.
+
 
 ## Layout
 
@@ -158,19 +279,22 @@ The library (`src/lib.rs`) holds the drivers with a documented public API; the b
 | `src/debug_exit.rs` | `exit(ExitCode)` through isa-debug-exit |
 | `src/panic.rs` | `# PANIC` line, exit status 35 |
 | `src/arch/port.rs`, `cpu.rs` | Port I/O; MSRs, `CR2`/`CR3`, `rdtsc`, `sti`/`cli`/`hlt` |
-| `src/arch/gdt.rs` | GDT, TSS, a separate stack for double faults and NMIs |
+| `src/arch/gdt.rs` | GDT, TSS, a stack for double faults and NMIs, a stack for the trigger |
 | `src/arch/idt.rs` | 256 entry stubs (generated by `build.rs`), `TrapFrame`, `set_handler`, loud reports for exceptions and unexpected interrupts |
 | `src/arch/pic.rs` | Remaps and masks the 8259s |
-| `src/arch/paging.rs` | `map_device_page`: adds 4 KiB device mappings to Limine's page tables |
+| `src/arch/paging.rs` | `map_device_page`, `map_memory_page`: add 4 KiB mappings to Limine's page tables |
 | `src/arch/lapic.rs` | Local APIC one-shot timer: `prepare_one_shot`, `arm_one_shot`, `initial_count_register`, `disarm`, `end_of_interrupt` |
 | `src/mem.rs`, `heap.rs`, `cell.rs` | `PhysAddr`/`VirtAddr` and the two translations; a 4 MiB free-list heap; `BootCell` |
 | `src/pci.rs` | Configuration mechanism #1: find a device, BAR0, command register |
 | `src/virtio_blk.rs` | Legacy virtio-blk, polling, `impl BlockDevice` |
 | `src/fw_cfg.rs` | `halt_after_epoch()` |
 | `src/storage.rs` | Recovery at boot and the `# DISK` report |
+| `src/task.rs` | The task: region, code, `TaskContext`, `capture`, `restore`, `enter` |
+| `src/trigger.rs` | `StepTrigger` and `LapicTrigger` |
+| `src/machine.rs` | `run`: start or resume the task; the trigger handler and the commit |
 | `src/framebuffer.rs`, `font.rs` | 32-bit framebuffer text; `draw_labelled_number` |
 | `src/config.rs` | `CHECKPOINT_INTERVAL`, `SLOT_SECTORS` |
-| `src/selftest.rs`, `timer_probe.rs` | The two optional features |
+| `src/timer_probe.rs` | The optional feature |
 | `build.rs`, `linker.ld`, `limine.conf` | Link script and arguments, build-time settings, interrupt stubs; Limine menu with timeout 0 and no output |
 
 ## The block driver and the `BlockDevice` contract
@@ -200,41 +324,9 @@ unsynced write at that point.
 
 ## Features
 
-Both are off by default.
+**`timer-probe`**, off by default, runs the measurement below before the task starts.
+It does not change checkpoint bytes.
 
-**`selftest`** commits one checkpoint (a counter cell and a 4096-byte cell) one epoch
-after whatever recovery found, recovers it and compares, checks that a stale epoch and an
-out-of-range sector are refused, and leaves QEMU with 33 or 35. Three runs on one disk,
-the last with `halt_after_epoch=3`:
-
-```text
-NO VALID CHECKPOINT
-# DISK BLANK: all 512 sectors are zero; nothing was ever committed
-# SELFTEST COMMIT 1 1000
-# SELFTEST RECOVER slot=A epoch=1 counter=1000 identical=true
-# SELFTEST STALE-EPOCH refused: requested 1, device holds 1
-# SELFTEST OUT-OF-RANGE refused: sector 512
-# SELFTEST PASS
-```
-```text
-# CHECKPOINT slot=A epoch=1 cells=2 cell_bytes=4104
-# SELFTEST COMMIT 2 2000
-# SELFTEST RECOVER slot=B epoch=2 counter=2000 identical=true
-...
-```
-```text
-# FWCFG opt/tardis/halt_after_epoch=3
-# CHECKPOINT slot=B epoch=2 cells=2 cell_bytes=4104
-# SELFTEST COMMIT 3 3000
-# SELFTEST RECOVER slot=A epoch=3 counter=3000 identical=true
-...
-# SELFTEST HALT 3
-# SELFTEST PASS
-```
-
-It is temporary: remove it when the counter task commits for real (step 6).
-
-**`timer-probe`** runs the measurement below.
 
 ## Timer determinism (measured)
 
@@ -283,9 +375,10 @@ scripts/build-kernel.sh --features timer-probe
 ```
 
 For the trigger this means: to stop the task after exactly N of its instructions, write
-`N - 1 - k` to the initial-count register, where `k` is the fixed number of instructions
-between the arming store and the task's first instruction. `Lapic::initial_count_register`
-exists so that the store can sit at a fixed place in the resume path.
+`N - 1 + p` to the initial-count register, where `p` is the fixed number of instructions
+between the arming store and the task's first instruction (16 in `task::enter`). See
+[The trigger and the commit](#the-trigger-and-the-commit) for the check of that
+arithmetic.
 
 ## Surprises
 
@@ -298,6 +391,10 @@ exists so that the store can sit at a fixed place in the resume path.
   could damage slot A's header outside any commit, which the crash model ("a crash only
   damages sectors that were being written" by a commit) does not cover. Out of scope for
   Milestone 0 (QEMU only), recorded for the lead.
+- **`TICK` lines come in groups**, one per checkpoint interval, because the kernel
+  prints them at each stop. With a very long interval (N near its maximum is about
+  eight seconds of host time) the serial line is silent in between, and the ring keeps
+  only the last 512 lines; the kernel then says `# TICK lines lost` and prints those.
 - A `xorriso` image made with `--protective-msdos-label` is refused by
   `limine bios-install` ("A partition's start sector is less than 63"). The script
   leaves that option out.

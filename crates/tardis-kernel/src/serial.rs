@@ -22,6 +22,10 @@ const MODEM_CONTROL: u16 = 4;
 const LINE_STATUS: u16 = 5;
 
 const LINE_STATUS_TRANSMIT_EMPTY: u8 = 1 << 5;
+const LINE_STATUS_TRANSMITTER_IDLE: u8 = 1 << 6;
+
+/// Polls of the line status register [`wait_until_sent`] makes before it gives up.
+const SENT_POLL_LIMIT: u32 = 1 << 24;
 
 /// Programs COM1 for 115200 8N1 with interrupts off.
 pub fn init() {
@@ -45,6 +49,21 @@ fn write_byte(byte: u8) {
             core::hint::spin_loop();
         }
         outb(COM1.offset(DATA), byte);
+    }
+}
+
+/// Waits until the transmitter has sent every byte written so far.
+///
+/// Nothing is then lost when the machine stops right after its last line. Gives up
+/// after a bounded number of polls: a stuck serial port must not keep the machine from
+/// stopping.
+pub fn wait_until_sent() {
+    for _ in 0..SENT_POLL_LIMIT {
+        // SAFETY: reads the line status register of COM1.
+        if unsafe { inb(COM1.offset(LINE_STATUS)) } & LINE_STATUS_TRANSMITTER_IDLE != 0 {
+            return;
+        }
+        core::hint::spin_loop();
     }
 }
 

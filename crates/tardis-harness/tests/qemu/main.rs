@@ -162,6 +162,14 @@ mod fault {
         let (rig, dir) = (rig(), scratch());
         pass(scenarios::both_slots_damaged(&rig, dir.path()).await);
     }
+
+    /// RED table: failed commit. A commit the device fails is reported, never
+    /// acknowledged, and leaves the last checkpoint in place.
+    #[tokio::test]
+    async fn a_failed_commit_is_not_acknowledged() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::a_failed_commit_is_not_acknowledged(&rig, dir.path()).await);
+    }
 }
 
 mod determinism {

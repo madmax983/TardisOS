@@ -8,16 +8,17 @@
 #
 # `default-members` lists the host crates only, so a bare `cargo build`, `cargo test`,
 # `cargo clippy` or `cargo llvm-cov` at the root never tries to build the kernel for the
-# host. When `crates/tardis-kernel` is created, add it to `members` and NOT to
-# `default-members`, and build it with
+# host. `crates/tardis-kernel` is in `members` and NOT in `default-members`; build it with
 #
-#   cargo build -p tardis-kernel --target x86_64-unknown-none
+#   cargo build -p tardis-kernel --target x86_64-unknown-none --release
+#
+# or `scripts/build-kernel.sh`, which also makes the boot ISO.
 #
 # Do not pass `--workspace` to host commands: it would pull the kernel into a host build.
 
 [workspace]
 resolver = "2"
-members = ["crates/tardis-slot", "crates/tardis-harness"]
+members = ["crates/tardis-slot", "crates/tardis-harness", "crates/tardis-kernel"]
 default-members = ["crates/tardis-slot", "crates/tardis-harness"]
 
 [workspace.package]

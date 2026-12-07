@@ -169,10 +169,13 @@ interval (default 10,000,000 instructions).
 
 ## Status
 
-Milestone 0 is done: every box of the definition of done in
-[`docs/milestone-0.md`](docs/milestone-0.md) is ticked, each with a pointer to its
-evidence. CI last ran on GitHub at commit `3a35d7c`, green; the commits after it have
-run every gate in the development container only.
+Nine of the eleven boxes of the definition of done in
+[`docs/milestone-0.md`](docs/milestone-0.md) are ticked, each with a pointer to its
+evidence. Two are open, and both wait for the same thing, a CI run on the head of the
+branch: "CI is green end to end" and "the determinism test passes on two separate
+hosts". CI last ran on GitHub at commit `3a35d7c`, green, and the second host ran the
+determinism test there. The commits after it change the QEMU command line and add
+tests; they have run every gate in the development container only.
 
 | Evidence | Where |
 |---|---|

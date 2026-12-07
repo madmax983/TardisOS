@@ -2,6 +2,10 @@
 
 Definition of done: "The determinism test passes on two separate hosts."
 
+Status: shown for commit `3a35d7c`. Not shown for the head of the branch, whose QEMU
+command line differs and which host 2 has not run; see "What this does not cover". The
+box of the definition of done is open until host 2 has run the head.
+
 The two hosts never talk to each other. `determinism::golden` boots a blank image to
 `HALT 4` and compares the BLAKE3 digests of the two slots with the committed file
 `crates/tardis-harness/tests/golden/slots-epoch-4.txt`. The file was written on host 1;
@@ -70,4 +74,7 @@ Commits after `3a35d7c` were not on GitHub when this was written, so host 2 has 
 them. One of them changes the QEMU command line (`-boot strict=on` and a boot index on
 the CD-ROM, so that Limine no longer writes sector 0 of the checkpoint disk). On host 1
 the digests are the same with the old and the new command line, and `determinism::golden`
-passes at the commit that adds this file. The next CI run is the check on host 2.
+passes at the commit that adds this file and at the commit that adds the row "Spurious
+failed commit" to the RED table (three runs of the four determinism tests in a row). The
+kernel sources and the golden file are unchanged since `3a35d7c`. The next CI run is the
+check on host 2: its job log must show `determinism::golden ... ok`.

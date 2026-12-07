@@ -513,6 +513,7 @@ Beyond the assumptions in `crates/tardis-slot/src/axioms.rs`:
   `docs/evidence/kill-schedules-1000.log` ran in the development container.
 
 Checked since this record was first written, with the evidence in `docs/evidence/`:
-determinism on two hosts through `determinism::golden` (`determinism-two-hosts.md`), the
-CI workflow (green on GitHub, same file), and one hour of each decoder fuzz target
-without a finding (`fuzz-one-hour.md`).
+determinism on two hosts through `determinism::golden` (`determinism-two-hosts.md`) and
+the CI workflow (green on GitHub, same file), both at commit `3a35d7c` and not yet for
+the commits after it, which were not on GitHub when this was written; and one hour of
+each decoder fuzz target without a finding (`fuzz-one-hour.md`).

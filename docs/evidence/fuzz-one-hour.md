@@ -2,27 +2,46 @@
 
 Definition of done: "The decoder fuzz target has run for an hour with no findings."
 
-| | `decode_slot` | `decode_slot_rehashed` |
+Two runs of an hour each were made. The logs of the second are committed in full:
+[`fuzz-decode_slot.log`](fuzz-decode_slot.log) and
+[`fuzz-decode_slot_rehashed.log`](fuzz-decode_slot_rehashed.log), the standard error of
+`cargo fuzz run`, unedited.
+
+| Second run (logs committed) | `decode_slot` | `decode_slot_rehashed` |
 |---|---|---|
 | What it feeds the decoder | arbitrary bytes | arbitrary bytes with the hashes made valid |
+| libFuzzer seed | 3613565795 | 3607179188 |
+| Corpus at the start | 55 files | 130 files |
+| Runs | 423,868,821 | 123,581,033 |
+| Time | 3,701 s | 3,701 s |
+| Crashes, leaks, timeouts, out-of-memory | none | none |
+| Coverage counters at the end | 214 | 487 |
+
+| First run (logs not kept, excerpts below) | `decode_slot` | `decode_slot_rehashed` |
+|---|---|---|
+| libFuzzer seed | 2065898407 | 2056522883 |
 | Runs | 416,223,780 | 116,914,984 |
 | Time | 3,701 s | 3,701 s |
 | Crashes, leaks, timeouts, out-of-memory | none | none |
 | Coverage counters at the end | 214 | 486 |
 
-- Started 2026-12-06 23:46 UTC, ended 2026-12-07 00:47 UTC, both targets at the same
-  time, in the development container (4 CPUs, Intel Xeon 2.10 GHz, Linux 6.18.44).
+- Second run: started 2026-12-07 04:53 UTC, ended 05:55 UTC, both targets at the same
+  time, in the development container (4 CPUs, Intel Xeon 2.10 GHz, Linux 6.18.44), while
+  the test gates and kill schedules of the same day ran on the same machine.
+- First run: started 2026-12-06 23:46 UTC, ended 2026-12-07 00:47 UTC, both targets at
+  the same time, same machine.
 - Source fuzzed: `crates/tardis-slot/src` as of commit `858abae`. No later commit
-  changes that directory or `crates/tardis-slot/fuzz`.
+  changes that directory or `crates/tardis-slot/fuzz`
+  (`git log 858abae..HEAD -- crates/tardis-slot/src crates/tardis-slot/fuzz` is empty).
 - Toolchain: `cargo-fuzz 0.13.2`, nightly Rust (the fuzz crate is its own workspace).
-- After the runs `crates/tardis-slot/fuzz/artifacts/decode_slot/` and
+- After each run `crates/tardis-slot/fuzz/artifacts/decode_slot/` and
   `crates/tardis-slot/fuzz/artifacts/decode_slot_rehashed/` were empty: libFuzzer wrote
-  no `crash-*`, `leak-*`, `oom-*`, `timeout-*` or `slow-unit-*` file. They were still
-  empty when this file was written (2026-12-07).
-- Both targets were run again for 60 s on 2026-12-07 at the commit that adds this file:
-  7,714,406 and 2,028,131 runs, no artifact.
+  no `crash-*`, `leak-*`, `oom-*`, `timeout-*` or `slow-unit-*` file. A finding would
+  also end the log with a stack trace and `SUMMARY: libFuzzer`, not with `Done`.
 - What a finding would be: a panic in the decoder, or an input that decodes as valid
   with a hash that does not match (`fuzz_targets/*.rs` assert that).
+- What cannot be checked from the repository: the corpus directories are not committed
+  (`.gitignore`), so a run with the same seed does not repeat these runs exactly.
 
 ## Commands
 
@@ -42,10 +61,11 @@ Running `/workspace/target/x86_64-unknown-linux-gnu/release/decode_slot -artifac
 Running `/workspace/target/x86_64-unknown-linux-gnu/release/decode_slot_rehashed -artifact_prefix=/home/user/TardisOS/crates/tardis-slot/fuzz/artifacts/decode_slot_rehashed/ -max_total_time=3700 /home/user/TardisOS/crates/tardis-slot/fuzz/corpus/decode_slot_rehashed`
 ```
 
-The corpus directories are not committed (`.gitignore`); the runs started from the
-corpus earlier, shorter runs had left there (13 and 79 files).
+The corpus directories are not committed (`.gitignore`); the first run started from
+the corpus earlier, shorter runs had left there (13 and 79 files), the second from what
+the first had left (55 and 130 files).
 
-## `decode_slot`: start and end of the log
+## First run, `decode_slot`: start and end of the log
 
 ```text
 INFO: Running with entropic power schedule (0xFF, 100).
@@ -66,7 +86,7 @@ INFO: seed corpus: files: 13 min: 1b max: 512b total: 6145b rss: 33Mb
 Done 416223780 runs in 3701 second(s)
 ```
 
-## `decode_slot_rehashed`: start and end of the log
+## First run, `decode_slot_rehashed`: start and end of the log
 
 ```text
 INFO: Running with entropic power schedule (0xFF, 100).

@@ -62,12 +62,9 @@ On GitHub the same two commands passed in run
 clippy, tests, no_std build, coverage", "Verus", and "fuzz crate (clippy, build)". The
 job "kill schedules" runs only when the workflow is started by hand and was skipped.
 
-Commits after `3a35d7c` were not on GitHub when this was written: CI has not run them.
-They change the QEMU command line, add tests that need QEMU's `blklogwrites` driver and
-a screendump, and add a `cargo doc` step to the workflow itself. Every command of the
-host job and `scripts/verify.sh` pass in the development container at the head; that is
-not a CI run, and the box "CI is green end to end" of the definition of done stays open
-until the branch is pushed and the run on its head is green.
+The run on the later head, <https://github.com/madmax983/TardisOS/actions/runs/47762166092> (commit `f5ddfe9`), is green in the same three jobs. It
+covers the current QEMU command line, the tests that need QEMU's `blklogwrites` driver
+and a screendump, and the `cargo doc` step.
 
 ## The encode benchmark
 

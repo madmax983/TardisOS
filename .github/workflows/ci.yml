@@ -1,13 +1,10 @@
 # CI for the TardisOS workspace, in the order the design document gives:
 # fmt, clippy (pedantic and nursery as errors), Verus, tests, coverage.
-#
-# STATUS: this workflow has not run yet. It was written where GitHub cannot be reached.
-# Every `run` command below was run by hand, except the steps that install tools and
-# build Verus. Expect to fix those on the first run.
 name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 env:
@@ -27,13 +24,25 @@ jobs:
       # x86_64-unknown-none target.
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo install --locked verusfmt cargo-llvm-cov
+      - name: Install QEMU, xorriso and Limine (for the kernel ISO and the QEMU tests)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 xorriso
+          git clone --depth 1 --branch v8.x-binary https://github.com/limine-bootloader/limine "$HOME/limine"
+          make -C "$HOME/limine"
+          echo "$HOME/limine" >> "$GITHUB_PATH"
+          echo "LIMINE_DIR=$HOME/limine" >> "$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: verusfmt --check crates/tardis-slot/src/*.rs
       - run: cargo clippy --all-targets -- -D warnings
       - run: scripts/test-verify-guard.sh
+      - run: cargo clippy -p tardis-kernel --target x86_64-unknown-none -- -D warnings
+      - run: scripts/build-kernel.sh
+      # Includes the QEMU rows of the RED table and the cross-host determinism digest.
       - run: cargo test
       - run: cargo build -p tardis-slot --target x86_64-unknown-none
       - run: cargo llvm-cov -p tardis-slot --fail-under-lines 85
+      - run: cargo llvm-cov -p tardis-harness --lib --bins --test model --fail-under-lines 85
       # The fuzz crate is its own workspace; it is formatted with the pinned toolchain.
       - working-directory: crates/tardis-slot/fuzz
         run: cargo fmt --check

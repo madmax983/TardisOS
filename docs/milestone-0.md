@@ -250,6 +250,8 @@ Every test below is written and failing before any kernel code exists.
 
 The harness reads the kernel's serial output. The kernel prints `TICK <counter>` as it counts, `COMMIT <epoch> <counter>` only after the final flush returns, and `RESUME <epoch> <counter>` or `NO VALID CHECKPOINT` at boot.
 
+`COMMIT` epochs count up by one. The one exception follows a `# COMMIT FAILED` line: a commit that failed in its final flush may have left its checkpoint on the device, and the next `COMMIT` is then for the epoch after it.
+
 | Test | Kind | Asserts |
 |---|---|---|
 | Clean reboot | Happy path | After k commits and a clean stop, the next boot prints `RESUME` with the last `COMMIT` values and keeps counting. |
@@ -269,6 +271,11 @@ The harness reads the kernel's serial output. The kernel prints `TICK <counter>`
 | Determinism across a reboot | Property | A run that stops cleanly at epoch 2 and is booted again to epoch 4 leaves the same image bytes as a run straight to epoch 4. |
 | Determinism of a re-commit | Property | After damage to the newer slot, the kernel resumes from the older epoch and commits the lost epoch again with the very same bytes. |
 | Golden digests | Property | The slots at epoch 4 match the digests committed in `crates/tardis-harness/tests/golden`, so two hosts can be compared without talking to each other. |
+| One failed flush | Regression (fault injection) | Exactly one flush of a boot fails (QEMU `blkdebug`, counted with its states): the first, second or final flush of a commit. That commit is reported with `# COMMIT FAILED` and gets no `COMMIT`, least of all when the final flush is the one that failed; the commits after it are acknowledged in the same boot. Found in review: after a failed final flush the header was on the device, the kernel asked for the same epoch again, the slot protocol refused it (`EpochNotNewer`) at every later stop, and nothing was committed until a reboot. The same test is the only one that fails for a kernel that prints `COMMIT` before the final flush returned. |
+| Headers wiped, first commit cut | Regression (fault injection, kill) | Both header sectors zeroed over the payloads of two acknowledged checkpoints, and a kill inside the very first commit before its commit point: the boot prints `NO VALID CHECKPOINT` and a `# ` line that says damaged and does not say blank. Found in review: such a device was reported as `# DISK UNCOMMITTED`, neither of the two words the contract asks for. |
+| A boot that dies | Regression (harness, model machine) | A machine that leaves by itself without `HALT`, or prints `# PANIC`, fails the kill schedules, also when it printed no boot report. Found in review: the checkers skipped a boot without a report, so a kernel that died at boot after an acknowledged commit passed. |
+| Unexplained fresh start | Property | In every boot of every schedule, `NO VALID CHECKPOINT` is followed, before the first `TICK`, by a `# ` line that says blank or damaged, and not both. |
+| Kills meet commits | Property (harness) | Three kills in ten wait for the disk image to change before they fire, so they land inside a commit. Every schedule records where each kill found the image (between commits, before the commit point, after it and unacknowledged), and a run of 50 schedules or more fails if no kill landed inside a commit. Found in review: kills timed from serial lines missed the commits 92 times in 100, and a run could not tell. |
 | Geometry that does not fit | Regression (host) | A device reporting 0 sectors per slot, or so many that byte offsets overflow, is refused by recovery and commit with an error, without arithmetic overflow. |
 
 The kill-anywhere tests run QEMU with a write-through disk cache, so a completed flush in the guest is on the host image when the process dies.

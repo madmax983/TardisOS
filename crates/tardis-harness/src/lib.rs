@@ -68,8 +68,10 @@ pub use image::{
     Damage, DiskImage, DiskReport, FileDevice, Region, SlotDigests, SlotState, DEFAULT_GEOMETRY,
     DEFAULT_SLOT_SECTORS,
 };
-pub use kill::{KillPlan, KillSchedule, KillTracker, ScheduleShape, Seed, SeededRng};
+pub use kill::{KillPlan, KillSchedule, KillTracker, ScheduleShape, Seed, SeededRng, DISK_POLL};
 pub use qemu::{default_iso_path, default_qemu_program, DiskFault, Machine, QemuConfig};
 pub use qmp::QmpClient;
 pub use serial::{parse_line, Counter, EventKind, LineSplitter, SerialEvent};
-pub use session::{BootEnd, BootRequest, BootSession, BootTranscript, Screendump};
+pub use session::{
+    classify_landing, BootEnd, BootRequest, BootSession, BootTranscript, KillLanding, Screendump,
+};

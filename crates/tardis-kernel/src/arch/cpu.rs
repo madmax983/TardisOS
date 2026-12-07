@@ -1,6 +1,8 @@
 //! Control registers, model-specific registers, the time-stamp counter and halting.
 use core::arch::asm;
 
+use crate::mem::VirtAddr;
+
 /// The number of a model-specific register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Msr(pub u32);
@@ -80,10 +82,10 @@ pub fn rdtsc() -> u64 {
 }
 
 /// Invalidates the TLB entry of the page that contains `address`.
-pub fn invlpg(address: u64) {
+pub fn invlpg(address: VirtAddr) {
     // SAFETY: `invlpg` only drops a cached translation.
     unsafe {
-        asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags));
+        asm!("invlpg [{}]", in(reg) address.0, options(nostack, preserves_flags));
     }
 }
 

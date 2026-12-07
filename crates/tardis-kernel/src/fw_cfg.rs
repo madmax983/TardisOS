@@ -132,3 +132,43 @@ fn read_be16() -> u16 {
 fn read_be32() -> u32 {
     u32::from_be_bytes([read_byte(), read_byte(), read_byte(), read_byte()])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimal_values_are_parsed_with_trailing_padding() {
+        assert_eq!(parse_decimal(b"0"), Ok(0));
+        assert_eq!(parse_decimal(b"4"), Ok(4));
+        assert_eq!(parse_decimal(b"1234567890"), Ok(1_234_567_890));
+        assert_eq!(parse_decimal(b"42\n"), Ok(42));
+        assert_eq!(parse_decimal(b"42 \t\r\n\0\0"), Ok(42));
+        assert_eq!(parse_decimal(b"18446744073709551615"), Ok(u64::MAX));
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        for value in [
+            &b""[..],
+            b"\n",
+            b"\0\0\0",
+            b" 4",
+            b"4 2",
+            b"-1",
+            b"+1",
+            b"0x10",
+            b"four",
+            b"4\0x",
+            // One more than `u64::MAX`, and one digit more.
+            b"18446744073709551616",
+            b"184467440737095516150",
+        ] {
+            assert_eq!(
+                parse_decimal(value),
+                Err(FwCfgError::NotDecimal),
+                "{value:?}"
+            );
+        }
+    }
+}

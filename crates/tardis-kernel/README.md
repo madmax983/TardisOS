@@ -34,8 +34,18 @@ cargo clippy -p tardis-kernel --target x86_64-unknown-none --all-features -- -D 
 ```
 
 The crate is a workspace member but not a default member: host commands (`cargo test`,
-`cargo clippy --all-targets`) never see it, and it has no host tests. It is tested by
-booting it: `cargo test -p tardis-harness --test qemu`.
+`cargo clippy --all-targets`) never see it. It is tested by booting it,
+`cargo test -p tardis-harness --test qemu`, and its pure parts have host unit tests:
+
+```sh
+cargo test -p tardis-kernel --lib                      # on the host; nothing privileged runs
+cargo clippy -p tardis-kernel --lib --tests -- -D warnings
+```
+
+Those cover the register context (`TaskContext` encoding, validation, `from_trap`, the
+checks of `task::restore` that come before any page is written), the trigger arithmetic
+(`LapicTrigger::arming`), the `# DISK` report (`storage::DeviceLook`) and the knob parser
+(`fw_cfg::parse_decimal`). The library builds for the host for these tests only.
 
 ### Build-time settings
 
@@ -136,15 +146,18 @@ shared with `tardis-harness`:
 port, it publishes its lines in its own memory and the kernel prints them at each stop
 (see [The task](#the-task)). Every counter value a checkpoint holds was printed as a
 `TICK` before that checkpoint was written. A commit that fails prints
-`# COMMIT FAILED epoch <e> counter <c>: <reason>` and no `COMMIT`.
+`# COMMIT FAILED epoch <e> counter <c>: <reason>` and no `COMMIT`. `COMMIT` epochs count
+up by one, except that the first `COMMIT` after a `# COMMIT FAILED` line may skip one
+(see [The trigger and the commit](#the-trigger-and-the-commit)).
 
 `NO VALID CHECKPOINT` is always followed by one `# DISK` line that says what the device
-looked like. The kernel reads every sector to decide; it does not guess.
+looked like: `BLANK` or `DAMAGED`, one of the two and never both. The kernel reads
+every sector to decide; it does not guess.
 
 | Line | Meaning |
 |---|---|
-| `# DISK BLANK` | Every sector is zero: never committed. |
-| `# DISK UNCOMMITTED` | Both header sectors are zero, other sectors hold data: a first commit was cut before its commit point, or both headers were wiped. The device cannot tell which. |
+| `# DISK BLANK` | Every sector is zero: never written. |
+| `# DISK DAMAGED: both header sectors are zero and <n> other sectors hold data; ...` | Both headers of a committed device were wiped, or a first commit was cut before its commit point. The device cannot tell which; the line names the worse reading and says the other is possible. A device that holds anything is never called blank. |
 | `# DISK DAMAGED: slot A: ...; slot B: ...` | A header sector holds something and neither slot decodes; the reason per slot follows. |
 
 QEMU exit status (isa-debug-exit turns a write of `v` into status `(v << 1) | 1`):
@@ -259,10 +272,18 @@ sequenceDiagram
   there, leaving kernel bytes in checkpointed pages.
 - The handler does not return through the interrupt stub. It ends in `task::enter`, and
   the next interrupt starts again at the top of the trigger stack.
-- A commit that fails is reported (`# COMMIT FAILED`), not acknowledged, and tried again
-  with the same epoch number at the next stop. Seen with QEMU's `blkdebug` failing every
-  flush: the task kept counting, no `COMMIT` was printed, and the checkpoint on the
-  image was unchanged.
+- A commit that fails is reported (`# COMMIT FAILED`) and not acknowledged; the task
+  goes on. Seen with QEMU's `blkdebug` failing every flush: the task kept counting, no
+  `COMMIT` was printed, and the checkpoint on the image was unchanged.
+- After a failed commit the kernel does not assume what the device holds. If the header
+  write went through and only the final flush failed, the device reads back the new
+  epoch, which was never acknowledged, and `commit_exec` refuses that epoch number from
+  then on. At the next stop the kernel runs `recover_exec`, prints `# DEVICE holds epoch
+  <e> ...` if it finds a later epoch than it acknowledged, and commits the epoch after
+  it. Seen with `blkdebug` failing only the third flush of a boot that resumed at
+  epoch 2: `# COMMIT FAILED epoch 3 ...`, then `COMMIT 4`, `COMMIT 5`. Failing the first
+  or second flush instead gives `# COMMIT FAILED epoch 3 ...`, then `COMMIT 3`. The
+  first version retried the same number and never committed again until a reboot.
 
 
 ## Layout

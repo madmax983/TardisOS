@@ -10,6 +10,15 @@ measurement and the surprises.
   or `HALT` must start with `# `. Use `serial_println!`; it writes whole lines.
 - `COMMIT <epoch> <counter>` may be printed only after `commit_exec` returned `Ok`, which
   is after its last flush. Never before, never on `Err`.
+- The epoch last acknowledged and the epoch to ask for are two things. After a failed
+  commit the device may hold an epoch that was never acknowledged; `Machine::checkpoint`
+  reads the device (`recover_exec`) before the next commit and asks for the epoch after
+  it. Do not "simplify" this to `acknowledged + 1`: `commit_exec` refuses that forever
+  after a failed final flush. A `# COMMIT FAILED` line must start with exactly those
+  words; the harness allows a skipped epoch only after it.
+- After `NO VALID CHECKPOINT` the `# DISK` line says `BLANK` or `DAMAGED`, one of them
+  and never both. Blank means every sector is zero. `storage::DeviceLook` is the one
+  place that words it.
 - Never start from epoch 0 unless `recover_and_report` returned `Ok(None)`. A device
   error at boot is a panic, not a fresh start.
 - Nothing derived from the virtual clock (`rdtsc`, the timer count, poll counts of the
@@ -35,7 +44,7 @@ measurement and the surprises.
 - No `unwrap()`/`expect()`. A panic is for a boot that cannot go on; list each new site
   in the `# Panics` section of `src/main.rs` or `src/machine.rs`.
 - Every `unsafe` block has a `// SAFETY:` comment that says why it holds here.
-- Newtypes across function boundaries: `Port`, `Vector`, `PhysAddr`, `VirtAddr`,
+- Newtypes across function boundaries: `Port`, `Vector`, `IstIndex`, `PhysAddr`, `VirtAddr`,
   `TimerCount`, `MachineSteps`, `SectorCount`, `ExitCode`, and `tardis_slot`'s `Epoch`,
   `Lba`, `CellId`, `SlotId`.
 - Do not change `crates/tardis-slot/src`. If the kernel seems to need a change there,
@@ -75,6 +84,9 @@ measurement and the surprises.
   `-drive file=blkdebug:<conf>:<img>,format=raw,if=none,id=disk0,cache=writethrough`
   with an `[inject-error]` section. The harness has `DiskFault::FlushFails`. The same
   options given inline (`file.inject-error.0.event=...`) hung the boot here.
+  `DiskFault::FlushFailsOnce(n)` fails only the n-th flush of a boot, counted with
+  `blkdebug` states; a commit on a healthy device is three flushes, so 3 is the final
+  flush of the first commit.
 - Checking that the interval is exact: the counting store is the task's instruction
   `i * 1050020 - 1`. Build with `TARDIS_N=1050019` and `1050018` into a separate
   `CARGO_TARGET_DIR` and compare the first `COMMIT` (counter 1 and 0).
@@ -84,8 +96,12 @@ measurement and the surprises.
 
 ## Testing
 
-There are no host tests in this crate. It is exercised by booting: `scripts/build-kernel.sh`
-then `cargo test -p tardis-harness --test qemu`, and by hand with the command line in
-the README. When you find
+The kernel is exercised by booting: `scripts/build-kernel.sh` then
+`cargo test -p tardis-harness --test qemu`, and by hand with the command line in the
+README. Pure code has unit tests that run on the host: `cargo test -p tardis-kernel --lib`
+(lint them with `cargo clippy -p tardis-kernel --lib --tests -- -D warnings`). A host
+test must not reach port I/O, a control register or the task's region: `serial_println!`
+included. Keep the pure part of a module in functions and types of its own (as
+`storage::DeviceLook`) so that it can be tested. When you find
 a bug, add a regression test (in the harness for behaviour on the serial line) and a row
 in the RED table of `docs/milestone-0.md` before fixing it.

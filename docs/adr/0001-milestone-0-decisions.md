@@ -80,6 +80,18 @@ The first flush finds nothing to do on a device whose last commit succeeded.
 `commit_exec` accepts any epoch later than the recovered one. The kernel advances the
 epoch by one per commit; the library does not enforce it, and `u64::MAX` is terminal.
 
+**A commit that fails.** When `commit_exec` returns an error the kernel prints
+`# COMMIT FAILED`, prints no `COMMIT`, and goes on running the task; it does not halt.
+A failed commit can still have reached the device: if the header write went through
+and the final flush failed, the device reads back the new epoch, unacknowledged. So
+the kernel keeps the epoch it last acknowledged apart from the epoch to ask for. After
+a failure it runs `recover_exec` at the next stop and asks for the epoch after the
+later of the two; the first flush of that `commit_exec` makes what was read durable.
+`COMMIT` epochs therefore skip one number after such a failure, and count up by one in
+every other case. The first version asked for the same epoch again, which
+`commit_exec` refuses with `EpochNotNewer` forever (**measured** with `blkdebug`
+failing one flush; regression test `fault::commits_resume_after_one_failed_flush`).
+
 Across commits the two slots swap roles. Each state names what recovery returns.
 
 ```mermaid
@@ -139,8 +151,18 @@ way. The kernel has no boot-time code of its own to prove or test beyond its ent
   argument. The trigger design in decision 4 does not depend on how long boot takes.
 
 **Confirmed.** `limine --version` reports 8.7.0. The BIOS and UEFI binaries are in
-`/home/user/limine-bootloader/limine` on the development machine. Booting a kernel
-through Limine was not exercised in this stage.
+`/home/user/limine-bootloader/limine` on the development machine. The kernel boots
+through Limine's BIOS stage from an ISO under the flags of decision 4 (**measured**:
+every QEMU test of the harness does it).
+
+**Limine writes to the checkpoint disk (measured).** Before the kernel runs, the BIOS
+stage of Limine reads sector 0 of every BIOS disk and writes the same 512 bytes back
+(`strace` of QEMU: a `pwrite64` of the identical bytes at offset 0, then `fdatasync`,
+at every boot, before any kernel output). Sector 0 is the header sector of slot A. The
+bytes do not change, so a QEMU kill cannot show it and the determinism tests are not
+affected. It is still a write to a slot outside any commit, possibly to the slot that
+holds the only good checkpoint, by code the proofs know nothing about. See
+[Trusted, and not covered by a proof or a test](#trusted-and-not-covered-by-a-proof-or-a-test).
 
 ## 3. Block device: virtio-blk
 
@@ -241,6 +263,13 @@ deferred. **Rejected for now:** performance-counter interrupts, counted safe poi
   reset value. The PIT also works but has a
   resolution of about 838 ns and a maximum one-shot period of about 54.9 ms.
 
+- **Measured in the kernel** (`--features timer-probe`, kernel README, "Timer
+  determinism"): the one-shot timer interrupts `initial_count + 1` instructions after
+  the store, the same in every run. With 16 instructions between the arming store and
+  the task's first instruction, the kernel arms with `N - 1 + 16`. Checked to the
+  instruction: with `TARDIS_N=1050019` the first commit is `COMMIT 1 1`, with
+  `TARDIS_N=1050018` it is `COMMIT 1 0`.
+
 **Consequences for the kernel.** These follow from the non-deterministic I/O time and are
 requirements on the trigger, not suggestions.
 
@@ -255,6 +284,13 @@ requirements on the trigger, not suggestions.
   virtio ring state out as well.
 - With those rules the checkpoint bytes at epoch k depend only on the initial state and N.
   They do not depend on firmware, on Limine, or on host speed.
+- **`TICK` lines are printed in groups, a deliberate deviation.** The contract says
+  `TICK <counter>` is printed "as the task counts". A task that wrote to the serial
+  port itself would spend a host-dependent number of instructions there and move the
+  next checkpoint. The task publishes each line in its own memory, and the kernel
+  prints the new lines at each stop, before that stop's commit. What the tests rely on
+  still holds: every counter value in a checkpoint was printed as a `TICK` before the
+  checkpoint was written.
 
 ## 5. What a checkpoint captures: task pages plus saved register context
 
@@ -378,14 +414,39 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-CI is `.github/workflows/ci.yml`: fmt, clippy, Verus (`scripts/verify.sh`), tests, the
-`no_std` build, coverage with the 85% floor, and fmt, clippy and a build of the fuzz
-crate, which is its own workspace. See [Not verified](#not-verified) for its status.
+CI is `.github/workflows/ci.yml`. The host job runs fmt, clippy for the host crates,
+clippy for the kernel (for its target with and without `--all-features`, and for its
+host unit tests), the kernel ISO build with Limine cloned from its `v8.x-binary`
+branch, every test (`cargo test`, which boots the ISO under QEMU and compares the
+golden digests, and `cargo test -p tardis-kernel --lib`), the `no_std` build, and
+coverage with the 85% floor for `tardis-slot` and for `tardis-harness`. Two more jobs
+run Verus (`scripts/verify.sh`) and lint and build the fuzz crate, which is its own
+workspace. A fourth job, started by hand (`workflow_dispatch`), runs kill schedules
+and uploads their log. See [Not verified](#not-verified) for its status.
+
+The kernel library also builds for the host, for its unit tests only: the pure parts
+(register context, trigger arithmetic, the `# DISK` report, the knob parser) are tested
+with `cargo test -p tardis-kernel --lib`. Nothing privileged runs in those tests.
+
+## Trusted, and not covered by a proof or a test
+
+Beyond the assumptions in `crates/tardis-slot/src/axioms.rs`:
+
+- **The bootloader's write to sector 0** (decision 2). The crash model says a crash
+  damages only sectors a commit was writing. Limine's rewrite of slot A's header
+  sector at every boot is a write the model does not contain. Under QEMU the host page
+  cache makes it harmless. On real hardware a power cut during that write could damage
+  slot A's header while slot A holds the newest checkpoint; recovery would then return
+  the older slot, or nothing after a first commit. Milestone 0 runs under QEMU only, so
+  this is recorded and not removed. Ways to remove it later: keep the checkpoint disk
+  out of the BIOS disk list, or move slot A off sector 0, which is a geometry change.
+- **A kernel that asks for a later epoch after a failed commit** relies on
+  `recover_exec` reading what a failed commit left, flushed or not. That is the
+  contract of `BlockDevice::read_sector` after a failed request; QEMU's `blkdebug`
+  behaves that way, a real device has not been tried.
 
 ## Not verified
 
-- Booting a kernel through Limine under these QEMU flags.
-- The local APIC timer arithmetic was read from source and not run. The PIT was run.
 - Durability across a host crash or host power loss. Only a QEMU process kill was tested,
   which is what the harness does.
 - Determinism across two hosts. The design doc requires that test; the facts above only
@@ -393,5 +454,9 @@ crate, which is its own workspace. See [Not verified](#not-verified) for its sta
 - The CI workflow has never run. It was written in a container without access to GitHub.
   Its step that builds Verus from source at the pinned commit is the one most likely to
   need a fix on the first run. Every command it runs was run by hand in that container.
+  Its first run is also the second host of the determinism test, through
+  `determinism::golden`.
+- The 1,000 kill schedules of the definition of done. Runs of a hundred and more have
+  passed; the full run and its log are still to be made.
 - The decoder fuzz targets have run for seconds at a time, not for the hour the
   definition of done asks for.

@@ -174,7 +174,9 @@ impl DiskReport {
         self.newer().map_or(SlotId::A, SlotId::other)
     }
 
-    /// Whether both header sectors are all zeros: the image was never committed to.
+    /// Whether both header sectors are all zeros, as on an image that was never
+    /// committed to. Headers wiped by damage and a first commit cut before its commit
+    /// point look the same; only an image whose every byte is zero is blank.
     #[must_use]
     pub const fn looks_blank(&self) -> bool {
         matches!(

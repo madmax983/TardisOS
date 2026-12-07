@@ -3,7 +3,8 @@
 Read `README.md` first (overview, crate map, commands), then the design in
 `docs/milestone-0.md` and the decisions in `docs/adr/0001-milestone-0-decisions.md`.
 Each crate has its own `CLAUDE.md` with the rules and the things that bite there:
-`crates/tardis-slot/CLAUDE.md`, `crates/tardis-kernel/CLAUDE.md`.
+`crates/tardis-slot/CLAUDE.md`, `crates/tardis-kernel/CLAUDE.md`,
+`crates/tardis-harness/CLAUDE.md`.
 
 ## Fixed decisions
 
@@ -18,6 +19,10 @@ in ring 0.
   (only after the last flush of the commit returned), at boot exactly one of
   `RESUME <epoch> <counter>` or `NO VALID CHECKPOINT`, and `HALT <epoch>`. Everything
   else starts with `# `.
+- Three kinds of `# ` lines are read by the harness: after `NO VALID CHECKPOINT` a line
+  says `blank` (every sector zero) or `damaged`, never both; a commit that was not
+  acknowledged is reported with `# COMMIT FAILED ...`, after which the next `COMMIT` may
+  skip an epoch; `# PANIC ...` fails any test.
 - `scripts/build-kernel.sh` writes `${CARGO_TARGET_DIR:-target}/tardis/tardis.iso`; the
   harness finds it there or through `TARDIS_ISO`.
 - The slot size is in `crates/tardis-harness/slot-sectors.txt`, read by the harness, the
@@ -33,13 +38,16 @@ in ring 0.
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings                                  # host crates
 cargo clippy -p tardis-kernel --target x86_64-unknown-none -- -D warnings  # kernel; again with --all-features
+cargo clippy -p tardis-kernel --lib --tests -- -D warnings                 # the kernel's host unit tests
+cargo test -p tardis-kernel --lib                                          # pure kernel code, on the host
 scripts/verify.sh --fast                                                   # Verus, tardis-slot only
 cargo test -p tardis-slot
 cargo test -p tardis-harness --lib --test model                            # no QEMU needed
 scripts/build-kernel.sh && cargo test -p tardis-harness --test qemu        # the kernel under QEMU
 ```
 
-- Never pass `--workspace` to a host command: the kernel does not build for the host.
+- Never pass `--workspace` to a host command: the kernel binary does not build for the
+  host. Only its library does, for `cargo test -p tardis-kernel --lib`.
 - A bare `cargo test` includes `tests/qemu`, which fails with an instruction when the ISO
   is missing.
 - Build kernel variants into their own `CARGO_TARGET_DIR` and point `TARDIS_ISO` at the

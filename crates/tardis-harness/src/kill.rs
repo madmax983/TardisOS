@@ -1,7 +1,8 @@
 //! When to kill the machine.
 //!
 //! A kill is a `SIGKILL` of the QEMU process. A [`KillPlan`] says when one boot is
-//! killed: after a time, after the n-th event of a kind, or never. A [`KillSchedule`]
+//! killed: after a time, after the n-th event of a kind, after the disk image was seen
+//! to change, or never. A [`KillSchedule`]
 //! is a sequence of plans for successive boots of one disk image, drawn from a seeded
 //! generator so that every schedule can be run again from its [`Seed`].
 //!
@@ -81,7 +82,28 @@ pub enum KillPlan {
         /// How long after that event the kill is sent.
         delay: Duration,
     },
+    /// Kill `delay` after the disk image was seen to change for the `changes`-th time,
+    /// counted from the arrival of the `nth` event of `kind`.
+    ///
+    /// The kernel prints while the task is stopped and writes the image only during a
+    /// commit, so a kill timed from a serial line seldom meets a write. This plan waits
+    /// for the writes themselves: the harness compares the image with its last look at
+    /// it every [`DISK_POLL`], so `changes` counts looks that found a difference, not
+    /// single sector writes.
+    AfterDiskChange {
+        /// The class of events counted before the image is watched.
+        kind: EventKind,
+        /// Which of them starts the watch; 1 is the first.
+        nth: NonZeroU32,
+        /// Which observed change of the image triggers the kill; 1 is the first.
+        changes: NonZeroU32,
+        /// How long after that change the kill is sent.
+        delay: Duration,
+    },
 }
+
+/// How often the session looks at the disk image for [`KillPlan::AfterDiskChange`].
+pub const DISK_POLL: Duration = Duration::from_micros(250);
 
 impl KillPlan {
     /// Kill as soon as the `nth` event of `kind` arrived.
@@ -109,6 +131,12 @@ impl fmt::Display for KillPlan {
             Self::AfterEvent { kind, nth, delay } => {
                 write!(f, "{kind:?}#{nth}+{}us", delay.as_micros())
             }
+            Self::AfterDiskChange {
+                kind,
+                nth,
+                changes,
+                delay,
+            } => write!(f, "{kind:?}#{nth}/write#{changes}+{}us", delay.as_micros()),
         }
     }
 }
@@ -119,6 +147,8 @@ pub struct KillTracker {
     plan: KillPlan,
     /// Events of the plan's kind seen so far.
     seen: u32,
+    /// Changes of the disk image seen since the watch started; `None` before it.
+    disk_changes: Option<u32>,
     /// The time of the kill, measured from the start of the QEMU process.
     deadline: Option<Duration>,
 }
@@ -129,23 +159,58 @@ impl KillTracker {
     pub const fn new(plan: KillPlan) -> Self {
         let deadline = match plan {
             KillPlan::AfterSpawn(delay) => Some(delay),
-            KillPlan::Never | KillPlan::AfterEvent { .. } => None,
+            KillPlan::Never | KillPlan::AfterEvent { .. } | KillPlan::AfterDiskChange { .. } => {
+                None
+            }
         };
         Self {
             plan,
             seen: 0,
+            disk_changes: None,
             deadline,
         }
     }
 
     /// Records an event that arrived `at` after the QEMU process was started.
     pub fn observe(&mut self, event: &SerialEvent, at: Duration) {
-        if let KillPlan::AfterEvent { kind, nth, delay } = self.plan {
-            if event.kind() == kind {
-                self.seen = self.seen.saturating_add(1);
-                if self.seen == nth.get() {
+        let (kind, nth) = match self.plan {
+            KillPlan::AfterEvent { kind, nth, .. }
+            | KillPlan::AfterDiskChange { kind, nth, .. } => (kind, nth),
+            KillPlan::Never | KillPlan::AfterSpawn(_) => return,
+        };
+        if event.kind() != kind {
+            return;
+        }
+        self.seen = self.seen.saturating_add(1);
+        if self.seen == nth.get() {
+            match self.plan {
+                KillPlan::AfterEvent { delay, .. } => {
                     self.deadline = Some(at.saturating_add(delay));
                 }
+                _ => self.disk_changes = Some(0),
+            }
+        }
+    }
+
+    /// Whether the session must look at the disk image now: the awaited event of a
+    /// [`KillPlan::AfterDiskChange`] arrived and the awaited change did not yet.
+    #[must_use]
+    pub const fn watches_disk(&self) -> bool {
+        self.disk_changes.is_some() && self.deadline.is_none()
+    }
+
+    /// Records that the disk image was seen to differ from the last look at it, `at`
+    /// after the QEMU process was started. Ignored while the image is not watched.
+    pub const fn observe_disk_change(&mut self, at: Duration) {
+        if !self.watches_disk() {
+            return;
+        }
+        if let (KillPlan::AfterDiskChange { changes, delay, .. }, Some(seen)) =
+            (self.plan, self.disk_changes.as_mut())
+        {
+            *seen = seen.saturating_add(1);
+            if *seen == changes.get() {
+                self.deadline = Some(at.saturating_add(delay));
             }
         }
     }
@@ -175,6 +240,8 @@ pub struct ScheduleShape {
     pub max_commits: NonZeroU32,
     /// Longest delay between the awaited event and the kill.
     pub max_event_delay: Duration,
+    /// Highest `changes` of a kill that waits for the image to change.
+    pub max_disk_changes: NonZeroU32,
 }
 
 /// Plans for successive boots of one disk image.
@@ -190,9 +257,10 @@ impl KillSchedule {
     /// Draws the schedule of `seed`. The same seed and shape always give the same
     /// schedule.
     ///
-    /// Of ten kills, about one is timed from the start of the process, two wait for the
-    /// boot report, three for a `TICK` and four for a `COMMIT`; the last kind lands in
-    /// or next to the following commit. One delay in four is zero.
+    /// Of ten kills, about one is timed from the start of the process, one waits for
+    /// the boot report, two for a `TICK`, three for a `COMMIT`, and three wait for the
+    /// disk image to change after the boot report or a `COMMIT`; the last kind lands
+    /// inside a commit. One delay in four is zero.
     #[must_use]
     pub fn random(seed: Seed, shape: &ScheduleShape) -> Self {
         let mut rng = SeededRng::new(seed);
@@ -231,17 +299,33 @@ fn random_plan(rng: &mut SeededRng, shape: &ScheduleShape) -> KillPlan {
             rng.up_to(micros(shape.max_spawn_delay)),
         ));
     }
+    let on_disk_change = choice >= 7;
+    // A watched commit is the first of the boot (7), or the one after a `COMMIT`.
     let (kind, nth) = match choice {
-        1 | 2 => (EventKind::BootReport, NonZeroU32::MIN),
-        3..=5 => (EventKind::Tick, random_nth(rng, shape.max_ticks)),
+        1 | 7 => (EventKind::BootReport, NonZeroU32::MIN),
+        2 | 3 => (EventKind::Tick, random_nth(rng, shape.max_ticks)),
         _ => (EventKind::Commit, random_nth(rng, shape.max_commits)),
+    };
+    let changes = if on_disk_change {
+        random_nth(rng, shape.max_disk_changes)
+    } else {
+        NonZeroU32::MIN
     };
     let delay = if rng.up_to(3) == 0 {
         Duration::ZERO
     } else {
         Duration::from_micros(rng.up_to(micros(shape.max_event_delay)))
     };
-    KillPlan::AfterEvent { kind, nth, delay }
+    if on_disk_change {
+        KillPlan::AfterDiskChange {
+            kind,
+            nth,
+            changes,
+            delay,
+        }
+    } else {
+        KillPlan::AfterEvent { kind, nth, delay }
+    }
 }
 
 #[cfg(test)]
@@ -266,6 +350,7 @@ mod tests {
             max_ticks: nth(20),
             max_commits: nth(3),
             max_event_delay: Duration::from_millis(40),
+            max_disk_changes: nth(4),
         }
     }
 
@@ -321,6 +406,47 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_plan_watches_the_image_after_its_event_and_counts_changes() {
+        let mut tracker = KillTracker::new(KillPlan::AfterDiskChange {
+            kind: EventKind::Commit,
+            nth: nth(1),
+            changes: nth(2),
+            delay: Duration::from_millis(1),
+        });
+        // Before the event the image is not watched and changes do not count.
+        assert!(!tracker.watches_disk());
+        tracker.observe_disk_change(Duration::from_millis(1));
+        tracker.observe(&TICK, Duration::from_millis(2));
+        assert!(!tracker.watches_disk());
+        tracker.observe(&COMMIT, Duration::from_millis(3));
+        assert!(tracker.watches_disk());
+        assert_eq!(tracker.deadline(), None);
+        tracker.observe_disk_change(Duration::from_millis(5));
+        assert!(tracker.watches_disk());
+        tracker.observe_disk_change(Duration::from_millis(9));
+        assert_eq!(tracker.deadline(), Some(Duration::from_millis(10)));
+        // The watch is over; later changes and events move nothing.
+        assert!(!tracker.watches_disk());
+        tracker.observe_disk_change(Duration::from_millis(20));
+        tracker.observe(&COMMIT, Duration::from_millis(30));
+        assert_eq!(tracker.deadline(), Some(Duration::from_millis(10)));
+
+        // The other plans never watch the image.
+        for plan in [
+            KillPlan::Never,
+            KillPlan::AfterSpawn(Duration::ZERO),
+            KillPlan::at_first(EventKind::Commit),
+        ] {
+            let mut tracker = KillTracker::new(plan);
+            tracker.observe(&COMMIT, Duration::ZERO);
+            assert!(!tracker.watches_disk());
+            let before = tracker.deadline();
+            tracker.observe_disk_change(Duration::from_secs(1));
+            assert_eq!(tracker.deadline(), before);
+        }
+    }
+
+    #[test]
     fn the_shortcuts_build_immediate_plans() {
         assert_eq!(
             KillPlan::at_first(EventKind::BootReport),
@@ -347,17 +473,24 @@ mod tests {
                     nth: nth(3),
                     delay: Duration::from_micros(5),
                 },
+                KillPlan::AfterDiskChange {
+                    kind: EventKind::Commit,
+                    nth: nth(2),
+                    changes: nth(4),
+                    delay: Duration::ZERO,
+                },
             ],
         };
         assert_eq!(
             schedule.to_string(),
-            "seed 9: never spawn+2000us Tick#3+5us"
+            "seed 9: never spawn+2000us Tick#3+5us Commit#2/write#4+0us"
         );
     }
 
     #[test]
     fn schedules_cover_every_kind_of_kill() {
         let mut spawn = 0;
+        let mut on_disk = std::collections::HashSet::new();
         let mut kinds = std::collections::HashSet::new();
         let mut zero_delays = 0;
         for seed in 0..200 {
@@ -369,10 +502,14 @@ mod tests {
                         kinds.insert(kind);
                         zero_delays += u32::from(delay.is_zero());
                     }
+                    KillPlan::AfterDiskChange { kind, .. } => {
+                        on_disk.insert(kind);
+                    }
                 }
             }
         }
         assert!(spawn > 0 && zero_delays > 0);
+        assert_eq!(on_disk, [EventKind::BootReport, EventKind::Commit].into());
         assert_eq!(
             kinds,
             [EventKind::BootReport, EventKind::Tick, EventKind::Commit].into()
@@ -411,6 +548,17 @@ mod tests {
                             EventKind::Tick => shape.max_ticks,
                             EventKind::Commit => shape.max_commits,
                             _ => NonZeroU32::MIN,
+                        };
+                        prop_assert!(nth <= max);
+                    }
+                    KillPlan::AfterDiskChange { kind, nth, changes, delay } => {
+                        prop_assert!(delay <= shape.max_event_delay);
+                        prop_assert!(changes <= shape.max_disk_changes);
+                        prop_assert!(kind == EventKind::BootReport || kind == EventKind::Commit);
+                        let max = if kind == EventKind::Commit {
+                            shape.max_commits
+                        } else {
+                            NonZeroU32::MIN
                         };
                         prop_assert!(nth <= max);
                     }

@@ -7,9 +7,11 @@
 //! registers. After a power cut the next boot resumes that task where the last
 //! acknowledged checkpoint left it.
 //!
-//! The crate only builds for `x86_64-unknown-none`. The binary (`src/main.rs`) holds the
+//! The kernel only runs on `x86_64-unknown-none`. The binary (`src/main.rs`) holds the
 //! entry point `kmain` and the Limine requests; this library holds the drivers, so that
-//! its API is public and documented.
+//! its API is public and documented. The library also builds for the host, for its unit
+//! tests only (`cargo test -p tardis-kernel --lib`): they test the pure parts and run
+//! nothing privileged.
 //!
 //! | Module | Contents |
 //! |---|---|
@@ -26,7 +28,7 @@
 //! | [`machine`] | Start or resume the task; the stop-the-task commit |
 //! | [`config`] | Build-time settings: the checkpoint interval N, the slot size |
 //! | `timer_probe` | Optional feature, off by default |
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
 
@@ -40,6 +42,7 @@ pub mod fw_cfg;
 pub mod heap;
 pub mod machine;
 pub mod mem;
+#[cfg(not(test))]
 mod panic;
 pub mod pci;
 pub mod serial;

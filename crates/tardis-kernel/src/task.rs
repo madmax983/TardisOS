@@ -599,3 +599,247 @@ pub unsafe fn enter(context: &TaskContext, arming: Arming) -> ! {
     // stack pointer while it points at the frame.
     unsafe { tardis_task_enter(&raw const frame, arming.register, arming.value) }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::*;
+
+    /// A context a running task could have.
+    fn running() -> TaskContext {
+        let mut registers = [0; 15];
+        for (index, register) in (1_u64..).zip(registers.iter_mut()) {
+            *register = index * 0x0101_0101_0101_0101;
+        }
+        TaskContext {
+            registers,
+            rip: CODE_BASE + 0x40,
+            rsp: STACK_TOP - 16,
+            rflags: INITIAL_RFLAGS | 0x44,
+        }
+    }
+
+    fn frame_of(context: &TaskContext) -> TrapFrame {
+        let r = context.registers;
+        TrapFrame {
+            rax: r[0],
+            rbx: r[1],
+            rcx: r[2],
+            rdx: r[3],
+            rsi: r[4],
+            rdi: r[5],
+            rbp: r[6],
+            r8: r[7],
+            r9: r[8],
+            r10: r[9],
+            r11: r[10],
+            r12: r[11],
+            r13: r[12],
+            r14: r[13],
+            r15: r[14],
+            vector: 0x40,
+            error_code: 0,
+            rip: context.rip,
+            cs: u64::from(KERNEL_CODE),
+            rflags: context.rflags,
+            rsp: context.rsp,
+            ss: u64::from(KERNEL_DATA),
+        }
+    }
+
+    /// The cells of a checkpoint of this kernel's task with `context`.
+    fn cells_of(context: &TaskContext) -> Vec<(CellId, Vec<u8>)> {
+        let mut cells = vec![(CONTEXT_CELL, context.encode())];
+        cells.extend(
+            MAPPED_PAGES
+                .iter()
+                .map(|page| (page_cell(*page), vec![0; PAGE_SIZE])),
+        );
+        cells
+    }
+
+    #[test]
+    fn the_encoding_is_eighteen_little_endian_registers_in_field_order() {
+        let context = running();
+        let bytes = context.encode();
+        assert_eq!(bytes.len(), CONTEXT_BYTES);
+        assert_eq!(bytes[..8], context.registers[0].to_le_bytes());
+        assert_eq!(bytes[14 * 8..15 * 8], context.registers[14].to_le_bytes());
+        assert_eq!(bytes[15 * 8..16 * 8], context.rip.to_le_bytes());
+        assert_eq!(bytes[16 * 8..17 * 8], context.rsp.to_le_bytes());
+        assert_eq!(bytes[17 * 8..], context.rflags.to_le_bytes());
+        assert_eq!(TaskContext::decode(&bytes), Some(context));
+        assert_eq!(
+            TaskContext::decode(&TaskContext::initial().encode()),
+            Some(TaskContext::initial())
+        );
+    }
+
+    #[test]
+    fn only_the_exact_length_decodes() {
+        let bytes = running().encode();
+        assert_eq!(TaskContext::decode(&bytes[..CONTEXT_BYTES - 1]), None);
+        assert_eq!(TaskContext::decode(&[]), None);
+        let mut longer = bytes;
+        longer.push(0);
+        assert_eq!(TaskContext::decode(&longer), None);
+    }
+
+    #[test]
+    fn the_initial_and_a_running_context_are_valid() {
+        assert_eq!(TaskContext::initial().validate(), Ok(()));
+        assert_eq!(running().validate(), Ok(()));
+        // The stack may be empty or full.
+        for rsp in [STACK_TOP, STACK_BASE] {
+            assert_eq!(TaskContext { rsp, ..running() }.validate(), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_context_that_leaves_the_region_is_refused() {
+        for rip in [CODE_BASE - 1, CODE_BASE + PAGE_SIZE as u64, 0, STATE_BASE] {
+            let context = TaskContext { rip, ..running() };
+            assert_eq!(context.validate(), Err(ContextError::Rip(rip)));
+        }
+        for rsp in [STACK_BASE - 8, STACK_TOP + 8, STACK_TOP - 4, 0, CODE_BASE] {
+            let context = TaskContext { rsp, ..running() };
+            assert_eq!(context.validate(), Err(ContextError::Rsp(rsp)));
+        }
+        for rflags in [
+            // Interrupts off: the trigger could never stop the task again.
+            INITIAL_RFLAGS & !RFLAGS_INTERRUPTS,
+            // The bit that is always one is missing.
+            RFLAGS_INTERRUPTS,
+            // The trap flag, I/O privilege level 3, and a reserved bit.
+            INITIAL_RFLAGS | 1 << 8,
+            INITIAL_RFLAGS | 3 << 12,
+            INITIAL_RFLAGS | 1 << 3,
+            0,
+        ] {
+            let context = TaskContext {
+                rflags,
+                ..running()
+            };
+            assert_eq!(context.validate(), Err(ContextError::Rflags(rflags)));
+        }
+    }
+
+    #[test]
+    fn the_context_of_an_interrupted_task_is_taken_from_the_frame() {
+        let context = running();
+        assert_eq!(TaskContext::from_trap(&frame_of(&context)), Ok(context));
+    }
+
+    #[test]
+    fn a_frame_that_is_not_the_task_is_refused() {
+        let frame = frame_of(&running());
+        let (cs, ss) = (frame.cs, frame.ss);
+        assert_eq!(
+            TaskContext::from_trap(&TrapFrame { cs: 0x33, ..frame }),
+            Err(ContextError::Segments { cs: 0x33, ss })
+        );
+        assert_eq!(
+            TaskContext::from_trap(&TrapFrame { ss: 0, ..frame }),
+            Err(ContextError::Segments { cs, ss: 0 })
+        );
+        // The kernel's own code, interrupted in its segments.
+        let kernel = TrapFrame {
+            rip: 0xffff_ffff_8000_1000,
+            ..frame
+        };
+        assert_eq!(
+            TaskContext::from_trap(&kernel),
+            Err(ContextError::Rip(0xffff_ffff_8000_1000))
+        );
+    }
+
+    /// `restore` checks every cell before it writes a page, so a refused checkpoint is
+    /// refused without touching the region, which does not exist in a host test.
+    #[test]
+    fn a_checkpoint_of_another_layout_is_refused_before_anything_is_written() {
+        let good = cells_of(&running());
+        let expected = good.len();
+        // SAFETY: every call below is refused before the region is accessed.
+        let restore = |cells: &[(CellId, Vec<u8>)]| unsafe { restore(cells) };
+
+        assert_eq!(
+            restore(&good[..expected - 1]),
+            Err(RestoreError::CellCount {
+                found: expected - 1,
+                expected
+            })
+        );
+        assert_eq!(
+            restore(&[]),
+            Err(RestoreError::CellCount { found: 0, expected })
+        );
+
+        let mut wrong_id = good.clone();
+        wrong_id[2].0 = CellId(7);
+        assert!(matches!(
+            restore(&wrong_id),
+            Err(RestoreError::Cell {
+                index: 2,
+                found_id: CellId(7),
+                ..
+            })
+        ));
+        let mut short_page = good.clone();
+        short_page[1].1.pop();
+        assert!(matches!(
+            restore(&short_page),
+            Err(RestoreError::Cell {
+                index: 1,
+                found_len,
+                expected_len: PAGE_SIZE,
+                ..
+            }) if found_len == PAGE_SIZE - 1
+        ));
+        let mut short_context = good;
+        short_context[0].1.truncate(8);
+        assert!(matches!(
+            restore(&short_context),
+            Err(RestoreError::Cell {
+                index: 0,
+                found_len: 8,
+                expected_len: CONTEXT_BYTES,
+                ..
+            })
+        ));
+
+        // A context that points outside the region, in an otherwise fitting checkpoint.
+        let outside = TaskContext {
+            rip: 0x1000,
+            ..running()
+        };
+        assert_eq!(
+            restore(&cells_of(&outside)),
+            Err(RestoreError::Context(ContextError::Rip(0x1000)))
+        );
+        let masked = TaskContext {
+            rflags: 0x2,
+            ..running()
+        };
+        assert_eq!(
+            restore(&cells_of(&masked)),
+            Err(RestoreError::Context(ContextError::Rflags(0x2)))
+        );
+    }
+
+    #[test]
+    fn page_cells_sort_after_the_context_cell_and_by_address() {
+        let ids: Vec<CellId> = core::iter::once(CONTEXT_CELL)
+            .chain(MAPPED_PAGES.iter().map(|page| page_cell(*page)))
+            .collect();
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "{ids:?}");
+        assert_eq!(page_cell(0), CellId(REGION_BASE.0 >> 12));
+    }
+
+    #[test]
+    fn the_ring_keeps_the_last_lines() {
+        assert_eq!(oldest_line(Counter(0)), LineIndex(0));
+        assert_eq!(oldest_line(Counter(RING_LINES)), LineIndex(0));
+        assert_eq!(oldest_line(Counter(RING_LINES + 3)), LineIndex(3));
+    }
+}

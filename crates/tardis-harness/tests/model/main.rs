@@ -16,10 +16,13 @@ use std::path::Path;
 use std::time::Duration;
 
 use scenarios::Rig;
-use tardis_harness::model::{MODEL_FAULT_ENV, MODEL_INTERVAL_ENV, MODEL_TICK_MICROS_ENV};
+use tardis_harness::model::{
+    MODEL_FAULT_ENV, MODEL_INTERVAL_ENV, MODEL_TICK_MICROS_ENV, MODEL_WRITE_MICROS_ENV,
+};
 use tardis_harness::{
-    check_all, BootEnd, BootRequest, CheckOptions, DiskImage, EventKind, KillPlan, KillSchedule,
-    ScheduleLog, ScheduleShape, Screendump, Seed, SerialEvent, Violation, DEFAULT_GEOMETRY,
+    check_all, BootEnd, BootRequest, CheckOptions, DiskImage, EventKind, KillLanding, KillPlan,
+    KillSchedule, ScheduleLog, ScheduleShape, Screendump, Seed, SerialEvent, Violation,
+    DEFAULT_GEOMETRY,
 };
 use tardis_slot::Epoch;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -41,6 +44,7 @@ fn rig(dir: &Path, settings: &[(&'static str, &str)]) -> Rig {
             max_ticks: NonZeroU32::new(40).unwrap(),
             max_commits: NonZeroU32::new(3).unwrap(),
             max_event_delay: Duration::from_millis(8),
+            max_disk_changes: NonZeroU32::new(3).unwrap(),
         },
     }
 }
@@ -67,14 +71,54 @@ async fn kill_before_first_commit() {
         .unwrap();
 }
 
+/// Slow sector writes, so that a commit of the model lasts long enough for a kill to
+/// land inside it.
+const SLOW_WRITES: (&str, &str) = (MODEL_WRITE_MICROS_ENV, "2000");
+
+#[tokio::test]
+async fn kill_inside_first_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = rig(dir.path(), &[SLOW_WRITES]);
+    scenarios::kill_inside_first_commit(&rig, dir.path())
+        .await
+        .unwrap();
+}
+
 #[test]
 fn kill_anywhere_and_epochs_never_regress() {
     let dir = tempfile::tempdir().unwrap();
-    let rig = rig(dir.path(), &[]);
+    let rig = rig(dir.path(), &[SLOW_WRITES]);
     let results = scenarios::kill_campaign_with(&rig, dir.path(), 25, Seed(1), None).unwrap();
     assert_eq!(results.len(), 25);
     scenarios::ensure_schedules_hold(&results, |result| &result.kill_anywhere).unwrap();
     scenarios::ensure_schedules_hold(&results, |result| &result.epochs).unwrap();
+    // One landing per kill, and with writes this slow some kills meet a commit.
+    assert!(results.iter().all(|r| !r.landings.is_empty()));
+    let (before, after) = scenarios::kills_inside_commits(&results);
+    assert!(before + after > 0, "no kill landed inside a commit");
+    scenarios::ensure_kills_met_commits(&results).unwrap();
+}
+
+#[test]
+fn a_long_run_whose_kills_all_missed_the_commits_is_not_a_pass() {
+    let result = |landing| scenarios::ScheduleResult {
+        schedule: String::new(),
+        kill_anywhere: Vec::new(),
+        epochs: Vec::new(),
+        landings: vec![landing],
+    };
+    let short = vec![result(KillLanding::BetweenCommits); 49];
+    scenarios::ensure_kills_met_commits(&short).unwrap();
+    let mut long = vec![result(KillLanding::BetweenCommits); 50];
+    let error = scenarios::ensure_kills_met_commits(&long).unwrap_err();
+    assert!(
+        error.to_string().contains("landed inside a commit"),
+        "{error}"
+    );
+    long.push(result(KillLanding::Unacknowledged));
+    long.push(result(KillLanding::BeforeCommitPoint));
+    scenarios::ensure_kills_met_commits(&long).unwrap();
+    assert_eq!(scenarios::kills_inside_commits(&long), (1, 1));
 }
 
 #[test]
@@ -95,6 +139,22 @@ async fn damaged_latest_slot() {
 async fn both_slots_damaged() {
     let dir = tempfile::tempdir().unwrap();
     scenarios::both_slots_damaged(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_commit_is_not_acknowledged() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::a_failed_commit_is_not_acknowledged(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn commits_resume_after_one_failed_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::commits_resume_after_one_failed_flush(&rig(dir.path(), &[]), dir.path())
         .await
         .unwrap();
 }
@@ -317,9 +377,116 @@ async fn a_machine_that_acknowledges_too_early_is_caught() {
     );
 }
 
+/// The defect found in review: after a commit whose final flush failed, the machine asks
+/// for the same epoch again, the slot protocol refuses it, and nothing is ever committed
+/// again in that boot.
+#[tokio::test]
+async fn a_machine_that_retries_the_unacknowledged_epoch_is_caught() {
+    let dir = tempfile::tempdir().unwrap();
+    let faulty = rig(dir.path(), &[(MODEL_FAULT_ENV, "retry-same-epoch")]);
+    let error = scenarios::commits_resume_after_one_failed_flush(&faulty, dir.path())
+        .await
+        .unwrap_err();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("flush 3 of the boot failed")
+            && message.contains("more than one commit was reported as failed"),
+        "{message}"
+    );
+}
+
+/// A machine that prints `COMMIT` for a commit whose final flush failed.
+#[tokio::test]
+async fn a_machine_that_acknowledges_a_failed_commit_is_caught() {
+    let dir = tempfile::tempdir().unwrap();
+    let faulty = rig(dir.path(), &[(MODEL_FAULT_ENV, "ack-failed-commit")]);
+    let error = scenarios::commits_resume_after_one_failed_flush(&faulty, dir.path())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("was not reported as failed before any COMMIT"),
+        "{error:#}"
+    );
+    let error = scenarios::a_failed_commit_is_not_acknowledged(&faulty, dir.path())
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("a COMMIT was acknowledged"),
+        "{error}"
+    );
+}
+
+/// A machine that dies at boot once a checkpoint exists prints no boot report, so no
+/// property about reports can judge it: the exit itself fails the schedule.
+#[test]
+fn a_machine_that_dies_at_boot_fails_the_kill_schedules() {
+    let dir = tempfile::tempdir().unwrap();
+    let faulty = rig(dir.path(), &[(MODEL_FAULT_ENV, "die-on-resume")]);
+    let results = scenarios::kill_campaign_with(&faulty, dir.path(), 12, Seed(1), None).unwrap();
+    let error = scenarios::ensure_schedules_hold(&results, |r| &r.kill_anywhere).unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("left by itself (exit code Some(2)) without a HALT")
+            && message.contains("the kernel panicked"),
+        "{message}"
+    );
+}
+
+/// A machine that says neither blank nor damaged after `NO VALID CHECKPOINT`.
+#[tokio::test]
+async fn a_machine_that_does_not_explain_a_fresh_start_is_caught() {
+    let dir = tempfile::tempdir().unwrap();
+    let faulty = rig(dir.path(), &[(MODEL_FAULT_ENV, "unexplained-fresh-start")]);
+    let session = faulty.blank(dir.path(), "unexplained.img").unwrap();
+    let boot = session
+        .boot(&BootRequest::kill(KillPlan::at_first(EventKind::Tick)))
+        .await
+        .unwrap();
+    assert_eq!(
+        check_all(&[boot], CheckOptions::default()),
+        vec![Violation::UnexplainedFreshStart { boot: 0 }]
+    );
+    let error = scenarios::both_slots_damaged(&faulty, dir.path())
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("must be reported as damage"),
+        "{error}"
+    );
+}
+
 // ---------------------------------------------------------------------------------------
 // The boot session
 // ---------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_kill_waits_for_the_image_to_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = rig(dir.path(), &[SLOW_WRITES]);
+    let session = rig.blank(dir.path(), "disk.img").unwrap();
+    let before = session.disk().read_bytes().unwrap();
+    // The watch starts at the first COMMIT, so the change seen is the second commit's.
+    let plan = KillPlan::AfterDiskChange {
+        kind: EventKind::Commit,
+        nth: NonZeroU32::MIN,
+        changes: NonZeroU32::new(2).unwrap(),
+        delay: Duration::ZERO,
+    };
+    let boot = session.boot(&BootRequest::kill(plan)).await.unwrap();
+    assert_eq!(boot.end, BootEnd::Killed);
+    assert!(boot.commits().count() >= 1, "{}", boot.summary());
+    let after = session.disk().read_bytes().unwrap();
+    let landing =
+        tardis_harness::classify_landing(&before, &after, DEFAULT_GEOMETRY, &boot).unwrap();
+    // The second commit was in flight, or done and not yet acknowledged, or (when the
+    // kill took long to arrive) acknowledged.
+    let commits = boot.commits().count();
+    assert!(
+        landing != KillLanding::BetweenCommits || commits >= 2,
+        "{landing:?}: {}",
+        boot.summary()
+    );
+}
 
 #[tokio::test]
 async fn a_boot_without_the_iso_says_how_to_build_it() {

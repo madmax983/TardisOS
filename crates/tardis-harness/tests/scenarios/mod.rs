@@ -16,12 +16,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, ensure, Context, Result};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
+use tardis_harness::check::COMMIT_FAILED;
 use tardis_harness::image::ensure_no_checkpoint;
 use tardis_harness::{
     check_all, check_epochs_monotone, BootEnd, BootRequest, BootSession, BootTranscript,
-    CheckOptions, Counter, Damage, DiskFault, DiskImage, EventKind, KillPlan, KillSchedule, Region,
-    ScheduleLog, ScheduleOutcome, ScheduleShape, Seed, SerialEvent, SlotDigests, Violation,
-    DEFAULT_GEOMETRY,
+    CheckOptions, Counter, Damage, DiskFault, DiskImage, EventKind, KillLanding, KillPlan,
+    KillSchedule, Region, ScheduleLog, ScheduleOutcome, ScheduleShape, Seed, SerialEvent,
+    SlotDigests, Violation, DEFAULT_GEOMETRY,
 };
 use tardis_slot::{Epoch, SlotId};
 
@@ -290,6 +291,47 @@ pub async fn kill_before_first_commit(rig: &Rig, dir: &Path) -> Result<()> {
     )
 }
 
+/// A machine killed inside its first commit, before the commit point, boots with
+/// `NO VALID CHECKPOINT`, says that the device is damaged and not that it is blank, and
+/// starts at 0.
+///
+/// The kill is sent when the image is first seen to change after the boot report. That
+/// it landed before the commit point is read from the image: an attempt whose image is
+/// still all zeros or already holds a checkpoint is repeated.
+pub async fn kill_inside_first_commit(rig: &Rig, dir: &Path) -> Result<()> {
+    const ATTEMPTS: usize = 8;
+    let plan = KillPlan::AfterDiskChange {
+        kind: EventKind::BootReport,
+        nth: NonZeroU32::MIN,
+        changes: NonZeroU32::MIN,
+        delay: std::time::Duration::ZERO,
+    };
+    for attempt in 0..ATTEMPTS {
+        let session = rig.blank(dir, &format!("first-commit-{attempt}.img"))?;
+        let first = session.boot(&BootRequest::kill(plan)).await?;
+        ensure_fresh_start(&first)?;
+        let untouched = session.disk().read_bytes()?.iter().all(|byte| *byte == 0);
+        if untouched || !commits(&first).is_empty() || session.disk().recover()?.is_some() {
+            continue;
+        }
+        let second = session.boot(&BootRequest::halt_after(Epoch(1))).await?;
+        ensure_fresh_start(&second)?;
+        ensure!(
+            diagnostic_says(&second, "damaged") && !diagnostic_says(&second, "blank"),
+            "a device with an interrupted first commit is not blank; a `# ` line must say \
+             damaged: {}",
+            second.summary()
+        );
+        ensure_commits(&second, 1, 1)?;
+        ensure_halted(&second, Epoch(1))?;
+        return ensure_no_violations(&[first, second]);
+    }
+    bail!(
+        "in {ATTEMPTS} attempts no kill sent at the first change of the image landed before \
+         the commit point of the first commit"
+    )
+}
+
 // ---------------------------------------------------------------------------------------
 // Kill anywhere, and epochs never regress
 // ---------------------------------------------------------------------------------------
@@ -307,6 +349,39 @@ pub struct ScheduleResult {
     pub kill_anywhere: Vec<Violation>,
     /// Violations of "epochs never regress".
     pub epochs: Vec<Violation>,
+    /// Where each kill of the schedule found the image.
+    pub landings: Vec<KillLanding>,
+}
+
+/// How many kills of `results` found a commit in flight: before its commit point, and
+/// after it but before the acknowledgement.
+pub fn kills_inside_commits(results: &[ScheduleResult]) -> (usize, usize) {
+    let count = |wanted: KillLanding| {
+        results
+            .iter()
+            .flat_map(|result| &result.landings)
+            .filter(|landing| **landing == wanted)
+            .count()
+    };
+    (
+        count(KillLanding::BeforeCommitPoint),
+        count(KillLanding::Unacknowledged),
+    )
+}
+
+/// From how many schedules on a run must have met a commit ([`ensure_kills_met_commits`]).
+pub const SCHEDULES_THAT_MUST_MEET_A_COMMIT: usize = 50;
+
+/// Fails when a run of [`SCHEDULES_THAT_MUST_MEET_A_COMMIT`] schedules or more had no
+/// kill inside a commit: such a run passes without having tested a cut commit.
+pub fn ensure_kills_met_commits(results: &[ScheduleResult]) -> Result<()> {
+    let (before, after) = kills_inside_commits(results);
+    ensure!(
+        results.len() < SCHEDULES_THAT_MUST_MEET_A_COMMIT || before + after > 0,
+        "none of the kills of {} schedules landed inside a commit",
+        results.len()
+    );
+    Ok(())
 }
 
 /// Runs kill schedules and judges each with every checker.
@@ -367,9 +442,9 @@ pub fn kill_campaign_with(
             return Ok(());
         }
         let schedule = KillSchedule::random(seed, &rig.shape);
-        let boots = block_on(async {
+        let (boots, landings) = block_on(async {
             let session = rig.blank(dir, &format!("kill-{seed}.img"))?;
-            let boots = session.run_schedule(&schedule).await;
+            let boots = session.run_schedule_observed(&schedule).await;
             // The image of a schedule that ran to its end is not needed any more.
             if boots.is_ok() {
                 std::fs::remove_file(session.disk().path())?;
@@ -386,8 +461,13 @@ pub fn kill_campaign_with(
             .collect();
         let passed = epochs.is_empty() && kill_anywhere.is_empty();
         let last = boots.last().and_then(BootTranscript::boot_report);
+        let in_commit = landings
+            .iter()
+            .filter(|landing| **landing != KillLanding::BetweenCommits)
+            .count();
         let detail = format!(
-            "[{schedule}] final boot: {} violations: {}",
+            "[{schedule}] kills-in-commit={in_commit}/{} final boot: {} violations: {}",
+            landings.len(),
             last.map_or_else(|| "no report".to_owned(), ToString::to_string),
             if passed {
                 "none".to_owned()
@@ -411,13 +491,23 @@ pub fn kill_campaign_with(
             schedule: schedule.to_string(),
             kill_anywhere,
             epochs,
+            landings,
         });
         Ok(())
     });
     if let Err(error) = run {
         bail!("the kill schedules could not be run: {error}");
     }
-    Ok(results.into_inner())
+    let results = results.into_inner();
+    let kills: usize = results.iter().map(|result| result.landings.len()).sum();
+    let (before, after) = kills_inside_commits(&results);
+    eprintln!(
+        "{} schedules run, {kills} kills: {before} inside a commit before its commit point, \
+         {after} after the commit point and before the acknowledgement, {} between commits",
+        results.len(),
+        kills - before - after
+    );
+    Ok(results)
 }
 
 /// Fails when a schedule broke the properties `pick` selects.
@@ -601,19 +691,40 @@ pub async fn damaged_latest_slot(rig: &Rig, dir: &Path) -> Result<()> {
 
 /// Damage both slots. Boot prints `NO VALID CHECKPOINT` and says the device was
 /// damaged; it never resumes with invented values.
+///
+/// The last case zeroes both header sectors and leaves the payloads: what is left of
+/// two acknowledged checkpoints must not pass for a device that was never written.
 pub async fn both_slots_damaged(rig: &Rig, dir: &Path) -> Result<()> {
     let base = two_epochs(rig, dir, "both-base.img").await?;
-    for (name, regions) in [
-        ("both-headers.img", [Region::Header, Region::Header]),
-        ("both-mixed.img", [Region::Header, Region::Payload]),
-        ("both-whole.img", [Region::Whole, Region::Whole]),
+    let noise = Damage::Noise(Seed(2));
+    for (name, in_a, in_b) in [
+        (
+            "both-headers.img",
+            (Region::Header, Damage::Flip),
+            (Region::Header, noise),
+        ),
+        (
+            "both-mixed.img",
+            (Region::Header, Damage::Flip),
+            (Region::Payload, noise),
+        ),
+        (
+            "both-whole.img",
+            (Region::Whole, Damage::Flip),
+            (Region::Whole, noise),
+        ),
+        (
+            "both-headers-zero.img",
+            (Region::Header, Damage::Zero),
+            (Region::Header, Damage::Zero),
+        ),
     ] {
         let disk = base.session.disk().copy_to(dir.join(name))?;
-        disk.corrupt(SlotId::A, regions[0], Damage::Flip)?;
-        disk.corrupt(SlotId::B, regions[1], Damage::Noise(Seed(2)))?;
+        disk.corrupt(SlotId::A, in_a.0, in_a.1)?;
+        disk.corrupt(SlotId::B, in_b.0, in_b.1)?;
         let state = disk.inspect()?;
         ensure!(
-            state.newer().is_none() && !state.looks_blank(),
+            state.newer().is_none() && disk.read_bytes()?.iter().any(|byte| *byte != 0),
             "the damage missed: {state:?}"
         );
 
@@ -691,6 +802,127 @@ pub async fn a_failed_commit_is_not_acknowledged(rig: &Rig, dir: &Path) -> Resul
     ensure_commits(&healthy, next.0, next.0)?;
     ensure_halted(&healthy, next)?;
     ensure_no_violations(&[base.boot.clone(), failing, healthy])
+}
+
+/// `TICK` lines a boot with one failing flush is given before it is killed: enough
+/// intervals for the failed commit and at least one more, for the kernel's default
+/// interval and for the model's.
+const TICKS_AFTER_ONE_FAILED_FLUSH: NonZeroU32 = NonZeroU32::new(70).unwrap();
+
+/// Whether the event is the `# ` line of a commit that failed.
+fn is_commit_failure(event: &SerialEvent) -> bool {
+    matches!(event, SerialEvent::Diagnostic(text) if text.starts_with(COMMIT_FAILED))
+}
+
+/// One failed flush fails one commit, and the commits after it succeed in the same
+/// boot.
+///
+/// Exactly one flush of the boot fails: the first, second or third flush of the boot's
+/// first commit. The kernel must report that commit as failed without a `COMMIT` for
+/// it, before or after, and must acknowledge later commits without a reboot.
+///
+/// The third flush is the final one of the commit. The header is on the device by
+/// then, so the image holds a checkpoint the kernel never acknowledged, and the next
+/// commit has to be for the epoch after it: `COMMIT` skips one epoch. A kernel that
+/// asks for the unacknowledged epoch again is refused by the slot protocol at every
+/// stop and never commits again; a kernel that prints `COMMIT` before the final flush
+/// returned has acknowledged a commit that failed.
+pub async fn commits_resume_after_one_failed_flush(rig: &Rig, dir: &Path) -> Result<()> {
+    let base = two_epochs(rig, dir, "one-flush-base.img").await?;
+    let (epoch, counter) = *base.commits.last().context("no commit")?;
+    for nth in 1..=3_u32 {
+        let fault = DiskFault::FlushFailsOnce(NonZeroU32::new(nth).context("nth is 0")?);
+        let disk = base
+            .session
+            .disk()
+            .copy_to(dir.join(format!("one-flush-{nth}.img")))?;
+        let session = rig.session(disk);
+        let request = BootRequest::kill(KillPlan::at_event(
+            EventKind::Tick,
+            TICKS_AFTER_ONE_FAILED_FLUSH,
+        ))
+        .with_disk_fault(fault);
+        let failing = session.boot(&request).await?;
+        let what = format!("flush {nth} of the boot failed");
+        ensure!(
+            report(&failing)? == &SerialEvent::Resume { epoch, counter },
+            "{what}: expected RESUME {epoch} {counter}: {}",
+            failing.summary()
+        );
+
+        // The first commit of the boot is the one that failed: its `# ` line comes
+        // before any COMMIT, and there is exactly one such line.
+        let outcomes: Vec<&SerialEvent> = failing
+            .events
+            .iter()
+            .filter(|event| event.kind() == EventKind::Commit || is_commit_failure(event))
+            .collect();
+        ensure!(
+            outcomes
+                .first()
+                .is_some_and(|first| is_commit_failure(first)),
+            "{what}: the first commit of the boot was not reported as failed before any \
+             COMMIT: {outcomes:?}"
+        );
+        ensure!(
+            outcomes
+                .iter()
+                .filter(|event| is_commit_failure(event))
+                .count()
+                == 1,
+            "{what}: one flush failed, but more than one commit was reported as failed: \
+             {outcomes:?}"
+        );
+        // No COMMIT belongs to the stop of the failed commit: between that line and the
+        // COMMIT after it the task counted.
+        let failure = failing
+            .events
+            .iter()
+            .position(is_commit_failure)
+            .context("no failed commit")?;
+        let task_ran = failing.events[failure..]
+            .iter()
+            .take_while(|event| event.kind() != EventKind::Commit)
+            .any(|event| event.kind() == EventKind::Tick);
+        ensure!(
+            task_ran,
+            "{what}: a COMMIT was printed at the stop of the failed commit: {outcomes:?}"
+        );
+        // The commits after it are acknowledged in the same boot. When the header of
+        // the failed commit was on the device, its epoch is taken.
+        let later = commits(&failing);
+        let expected = if nth == 3 { epoch.0 + 2 } else { epoch.0 + 1 };
+        ensure!(
+            later.first().map(|(epoch, _)| epoch.0) == Some(expected),
+            "{what}: expected COMMIT {expected} at the stop after the failed commit: \
+             {outcomes:?}"
+        );
+        let (last_epoch, _) = *later.last().context("no commit")?;
+
+        let recovered = session
+            .disk()
+            .recover()?
+            .context("the checkpoint is gone")?;
+        ensure!(
+            recovered.1.epoch >= last_epoch,
+            "{what}: the image holds epoch {}, COMMIT {last_epoch} was acknowledged",
+            recovered.1.epoch
+        );
+        let healthy = session
+            .boot(&BootRequest::kill(KillPlan::at_first(
+                EventKind::BootReport,
+            )))
+            .await?;
+        ensure!(
+            matches!(report(&healthy)?, SerialEvent::Resume { epoch, .. } if *epoch >= last_epoch),
+            "{what}: expected a RESUME at or after epoch {last_epoch}: {}",
+            healthy.summary()
+        );
+        ensure_no_violations(&[base.boot.clone(), failing, healthy])
+            .with_context(|| what.clone())?;
+        std::fs::remove_file(session.disk().path())?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------

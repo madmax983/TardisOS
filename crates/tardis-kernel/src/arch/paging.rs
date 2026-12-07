@@ -120,7 +120,7 @@ unsafe fn map_page(phys: PhysAddr, virt: VirtAddr, attributes: u64) -> Result<()
         }
         entry.write_volatile((phys.0 & ADDRESS_MASK) | PRESENT | WRITABLE | attributes);
     }
-    invlpg(virt.0);
+    invlpg(virt);
     Ok(())
 }
 

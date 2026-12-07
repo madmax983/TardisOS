@@ -9,8 +9,13 @@
 //! and before a kernel exists (`tests/model`). It is not a simulation of the kernel:
 //! nothing here says anything about the kernel's correctness.
 //!
+//! A [`DiskFault`] in the command line (a `blkdebug:` drive) makes flushes of the model's
+//! device fail as QEMU would make them fail. A commit that fails is reported with a
+//! `# COMMIT FAILED` line and not acknowledged; the next commit asks for the epoch after
+//! the one the device holds by then.
+//!
 //! A [`ModelFault`] makes the model break the contract on purpose, which shows that the
-//! checkers notice.
+//! checkers and scenarios notice.
 use std::ffi::OsString;
 use std::io::Write;
 use std::num::NonZeroU64;
@@ -18,10 +23,14 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use tardis_slot::{commit_exec, recover_exec, CellId, CheckpointImage, Epoch};
+use tardis_slot::codec::SECTOR_SIZE;
+use tardis_slot::{
+    commit_exec, recover_exec, BlockDevice, CellId, CheckpointImage, DevError, Epoch, Geometry, Lba,
+};
 
+use crate::check::{COMMIT_FAILED, PANIC};
 use crate::image::{DiskImage, FileDevice};
-use crate::qemu::HALT_AFTER_EPOCH_FW_CFG;
+use crate::qemu::{parse_disk_file, DiskFault, HALT_AFTER_EPOCH_FW_CFG};
 use crate::serial::{Counter, SerialEvent};
 
 /// Environment variable: ticks between two commits of the model. Default 20.
@@ -30,8 +39,13 @@ pub const MODEL_INTERVAL_ENV: &str = "TARDIS_MODEL_N";
 /// Environment variable: microseconds the model sleeps after each tick. Default 200.
 pub const MODEL_TICK_MICROS_ENV: &str = "TARDIS_MODEL_TICK_MICROS";
 
-/// Environment variable: the name of a [`ModelFault`], `forget-checkpoint` or
-/// `early-ack`.
+/// Environment variable: microseconds the model sleeps before each sector write of a
+/// commit. Default 0. With a pause, a commit lasts long enough for a kill to land in it.
+pub const MODEL_WRITE_MICROS_ENV: &str = "TARDIS_MODEL_WRITE_MICROS";
+
+/// Environment variable: the name of a [`ModelFault`]: `forget-checkpoint`,
+/// `early-ack`, `ack-failed-commit`, `retry-same-epoch`, `die-on-resume` or
+/// `unexplained-fresh-start`.
 pub const MODEL_FAULT_ENV: &str = "TARDIS_MODEL_FAULT";
 
 /// The exit code after `HALT`, as the `isa-debug-exit` device produces for the value
@@ -52,6 +66,17 @@ pub enum ModelFault {
     ForgetCheckpoint,
     /// Print `COMMIT` before the commit is made, and commit a moment later.
     EarlyAck,
+    /// Print `COMMIT` for a commit although the device failed it.
+    AckFailedCommit,
+    /// After a failed commit, ask for the same epoch again without looking at the
+    /// device. When the failed commit left its checkpoint there, every later commit is
+    /// refused.
+    RetrySameEpoch,
+    /// At boot, when the device holds a checkpoint: print a `# PANIC` line and leave
+    /// with an error, without a boot report.
+    DieOnResume,
+    /// After `NO VALID CHECKPOINT`, say neither `blank` nor `damaged`.
+    UnexplainedFreshStart,
 }
 
 /// How the model is run.
@@ -65,8 +90,12 @@ pub struct ModelConfig {
     pub interval: NonZeroU64,
     /// The pause after each tick.
     pub tick_pause: Duration,
+    /// The pause before each sector write.
+    pub write_pause: Duration,
     /// The fault to exhibit.
     pub fault: Option<ModelFault>,
+    /// The fault of the checkpoint device.
+    pub disk_fault: Option<DiskFault>,
     /// Stop after this many ticks. A real machine has no such limit; tests that run
     /// the model in their own process do.
     pub max_ticks: Option<u64>,
@@ -131,10 +160,11 @@ impl ModelConfig {
                 .map(|pair| pair[1].as_str())
         };
 
-        let disk = values_of("-drive")
+        let file = values_of("-drive")
             .find(|drive| option_value(drive, "id").as_deref() == Some("disk0"))
             .and_then(|drive| option_value(drive, "file"))
             .context("the command line has no -drive with id=disk0 and a file")?;
+        let (disk, disk_fault) = parse_disk_file(&file)?;
         let halt_after_epoch = values_of("-fw_cfg")
             .find(|item| option_value(item, "name").as_deref() == Some(HALT_AFTER_EPOCH_FW_CFG))
             .map(|item| {
@@ -154,18 +184,25 @@ impl ModelConfig {
         let interval = NonZeroU64::new(number(MODEL_INTERVAL_ENV, 20)?)
             .with_context(|| format!("{MODEL_INTERVAL_ENV} must not be 0"))?;
         let tick_pause = Duration::from_micros(number(MODEL_TICK_MICROS_ENV, 200)?);
+        let write_pause = Duration::from_micros(number(MODEL_WRITE_MICROS_ENV, 0)?);
         let fault = match env(MODEL_FAULT_ENV).as_deref() {
             None | Some("") => None,
             Some("forget-checkpoint") => Some(ModelFault::ForgetCheckpoint),
             Some("early-ack") => Some(ModelFault::EarlyAck),
+            Some("ack-failed-commit") => Some(ModelFault::AckFailedCommit),
+            Some("retry-same-epoch") => Some(ModelFault::RetrySameEpoch),
+            Some("die-on-resume") => Some(ModelFault::DieOnResume),
+            Some("unexplained-fresh-start") => Some(ModelFault::UnexplainedFreshStart),
             Some(other) => bail!("{MODEL_FAULT_ENV}={other:?} names no fault"),
         };
         Ok(Self {
-            disk: PathBuf::from(disk),
+            disk,
             halt_after_epoch,
             interval,
             tick_pause,
+            write_pause,
             fault,
+            disk_fault,
             max_ticks: None,
         })
     }
@@ -202,15 +239,68 @@ fn print(serial: &mut impl Write, event: &SerialEvent) -> Result<()> {
         .context("writing the serial stream")
 }
 
+/// The image file with the [`DiskFault`] of the boot: flushes fail as the fault says.
+struct ModelDevice {
+    file: FileDevice,
+    fault: Option<DiskFault>,
+    /// Flushes asked for so far.
+    flushes: u64,
+    /// The pause before each sector write.
+    write_pause: Duration,
+}
+
+impl BlockDevice for ModelDevice {
+    fn geometry(&self) -> Geometry {
+        self.file.geometry()
+    }
+
+    fn read_sector(&mut self, lba: Lba) -> Result<[u8; SECTOR_SIZE], DevError> {
+        self.file.read_sector(lba)
+    }
+
+    fn write_sector(&mut self, lba: Lba, data: &[u8; SECTOR_SIZE]) -> Result<(), DevError> {
+        if !self.write_pause.is_zero() {
+            std::thread::sleep(self.write_pause);
+        }
+        self.file.write_sector(lba, data)
+    }
+
+    fn flush(&mut self) -> Result<(), DevError> {
+        self.flushes += 1;
+        if self
+            .fault
+            .is_some_and(|fault| fault.fails_flush(self.flushes))
+        {
+            return Err(DevError::Io);
+        }
+        self.file.flush()
+    }
+}
+
 /// Runs the model until it halts or runs out of ticks. Serial output goes to `serial`.
 ///
 /// # Errors
 ///
-/// When the image cannot be used or the serial stream cannot be written.
+/// When the image cannot be used or the serial stream cannot be written, and for
+/// [`ModelFault::DieOnResume`].
 pub fn run(config: &ModelConfig, serial: &mut impl Write) -> Result<ModelExit> {
-    let report = DiskImage::open(&config.disk)?.inspect()?;
-    let mut device = FileDevice::open(&config.disk)?;
+    // Blank means that every sector is zero, as the kernel reads it.
+    let all_zero = DiskImage::open(&config.disk)?
+        .read_bytes()?
+        .iter()
+        .all(|byte| *byte == 0);
+    let mut device = ModelDevice {
+        file: FileDevice::open(&config.disk)?,
+        fault: config.disk_fault,
+        flushes: 0,
+        write_pause: config.write_pause,
+    };
     let recovered = recover_exec(&mut device).context("recovering")?;
+    if recovered.is_some() && config.fault == Some(ModelFault::DieOnResume) {
+        let text = format!("{PANIC} the model dies when it finds a checkpoint");
+        print(serial, &SerialEvent::Diagnostic(text))?;
+        bail!("the model dies when it finds a checkpoint");
+    }
 
     let (mut epoch, mut counter) = match &recovered {
         Some((_, image)) => (image.epoch, counter_of(image)?),
@@ -221,7 +311,9 @@ pub fn run(config: &ModelConfig, serial: &mut impl Write) -> Result<ModelExit> {
     } else {
         counter = Counter(0);
         print(serial, &SerialEvent::NoValidCheckpoint)?;
-        let looked = if report.looks_blank() {
+        let looked = if config.fault == Some(ModelFault::UnexplainedFreshStart) {
+            "uncommitted"
+        } else if all_zero {
             "blank"
         } else {
             "damaged"
@@ -231,6 +323,8 @@ pub fn run(config: &ModelConfig, serial: &mut impl Write) -> Result<ModelExit> {
     }
 
     let mut ticks = 0;
+    // Whether a commit failed since the last one that succeeded.
+    let mut uncertain = false;
     loop {
         if config.max_ticks.is_some_and(|max| ticks >= max) {
             return Ok(ModelExit::OutOfTicks);
@@ -243,21 +337,54 @@ pub fn run(config: &ModelConfig, serial: &mut impl Write) -> Result<ModelExit> {
         ticks += 1;
         std::thread::sleep(config.tick_pause);
 
-        if ticks % config.interval.get() == 0 {
-            epoch = Epoch(epoch.0 + 1);
-            let acknowledgement = SerialEvent::Commit { epoch, counter };
-            if config.fault == Some(ModelFault::EarlyAck) {
-                print(serial, &acknowledgement)?;
-                std::thread::sleep(EARLY_ACK_GAP);
-                commit_exec(&mut device, &checkpoint(epoch, counter)).context("committing")?;
-            } else {
-                commit_exec(&mut device, &checkpoint(epoch, counter)).context("committing")?;
-                print(serial, &acknowledgement)?;
+        if ticks % config.interval.get() != 0 {
+            continue;
+        }
+        // After a failed commit the device may hold the checkpoint that was not
+        // acknowledged; the next epoch is the one after what the device holds now.
+        let mut base = epoch;
+        if uncertain && config.fault != Some(ModelFault::RetrySameEpoch) {
+            match recover_exec(&mut device) {
+                Ok(found) => base = found.map_or(epoch, |(_, image)| image.epoch.max(epoch)),
+                Err(error) => {
+                    let text = format!("{COMMIT_FAILED} counter {counter}: {error}");
+                    print(serial, &SerialEvent::Diagnostic(text))?;
+                    continue;
+                }
             }
-            if config.halt_after_epoch == Some(epoch) {
-                print(serial, &SerialEvent::Halt(epoch))?;
-                return Ok(ModelExit::Halted(epoch));
+        }
+        let next = Epoch(base.0 + 1);
+        let acknowledgement = SerialEvent::Commit {
+            epoch: next,
+            counter,
+        };
+        let early = config.fault == Some(ModelFault::EarlyAck);
+        if early {
+            print(serial, &acknowledgement)?;
+            std::thread::sleep(EARLY_ACK_GAP);
+        }
+        let committed = commit_exec(&mut device, &checkpoint(next, counter));
+        let acknowledged = committed.is_ok() || config.fault == Some(ModelFault::AckFailedCommit);
+        if acknowledged && !early {
+            print(serial, &acknowledgement)?;
+        }
+        match committed {
+            Ok(()) => {
+                epoch = next;
+                uncertain = false;
             }
+            Err(error) => {
+                let text = format!("{COMMIT_FAILED} epoch {next} counter {counter}: {error}");
+                print(serial, &SerialEvent::Diagnostic(text))?;
+                uncertain = true;
+            }
+        }
+        if !acknowledged {
+            continue;
+        }
+        if config.halt_after_epoch == Some(next) {
+            print(serial, &SerialEvent::Halt(next))?;
+            return Ok(ModelExit::Halted(next));
         }
     }
 }
@@ -277,7 +404,9 @@ mod tests {
             halt_after_epoch: None,
             interval: NonZeroU64::new(3).unwrap(),
             tick_pause: Duration::ZERO,
+            write_pause: Duration::ZERO,
             fault: None,
+            disk_fault: None,
             max_ticks: None,
         }
     }
@@ -320,6 +449,7 @@ mod tests {
                 match name {
                     MODEL_INTERVAL_ENV => "7",
                     MODEL_TICK_MICROS_ENV => "0",
+                    MODEL_WRITE_MICROS_ENV => "1500",
                     _ => "early-ack",
                 }
                 .to_owned(),
@@ -329,6 +459,7 @@ mod tests {
         assert_eq!(config.halt_after_epoch, None);
         assert_eq!(config.interval.get(), 7);
         assert_eq!(config.tick_pause, Duration::ZERO);
+        assert_eq!(config.write_pause, Duration::from_micros(1500));
         assert_eq!(config.fault, Some(ModelFault::EarlyAck));
         let forget = |name: &str| (name == MODEL_FAULT_ENV).then(|| "forget-checkpoint".to_owned());
         let config = ModelConfig::from_command_line(&args, forget).unwrap();

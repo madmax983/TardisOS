@@ -26,10 +26,21 @@
 //! # A failed commit
 //!
 //! When `commit_exec` returns an error the kernel prints `# COMMIT FAILED` with the
-//! epoch and the reason, does not print `COMMIT`, keeps its epoch, and resumes the task.
-//! The next stop tries the same epoch number again with the state of that moment, which
-//! the slot protocol allows without a reboot. Work since the last acknowledged commit
-//! stays at risk for as long as commits fail, and every failure is reported.
+//! epoch and the reason, does not print `COMMIT`, and resumes the task. Work since the
+//! last acknowledged commit stays at risk for as long as commits fail, and every failure
+//! is reported.
+//!
+//! A failed commit may still have put its checkpoint on the device: when the header
+//! write went through and only the final flush failed, the device reads back the new
+//! epoch, which was never acknowledged. `commit_exec` refuses an epoch that is not later
+//! than the one the device holds, so asking for the same epoch again would fail at every
+//! later stop. The kernel therefore keeps two things apart: the epoch it last
+//! acknowledged, and the epoch to ask for. After a failed commit the next stop reads the
+//! device with `recover_exec` and asks for the epoch after the later of the two. `COMMIT`
+//! epochs then skip the unacknowledged one; they count up by one otherwise. The
+//! unacknowledged checkpoint is never reported as acknowledged; the first flush of the
+//! next `commit_exec` makes it durable before anything is written, and a reboot before
+//! that may resume from it or from the acknowledged one.
 //!
 //! # Panics
 //!
@@ -75,6 +86,9 @@ struct Machine {
     halt_after_epoch: Option<Epoch>,
     /// The epoch of the last checkpoint known to be durable: recovered or acknowledged.
     epoch: Epoch,
+    /// Whether a commit failed since that checkpoint. The device may then hold a later
+    /// epoch that was never acknowledged, and must be read before the next commit.
+    commit_failed: bool,
     /// Lines of the task printed on the serial port so far.
     printed: Counter,
 }
@@ -150,6 +164,7 @@ pub unsafe fn run(booted: Booted) -> ! {
         framebuffer,
         halt_after_epoch,
         epoch,
+        commit_failed: false,
         printed,
     };
     machine.show(printed);
@@ -204,10 +219,21 @@ impl Machine {
     /// Prints what the task published, commits it, and acknowledges the commit.
     fn checkpoint(&mut self, context: &TaskContext) {
         let counter = self.print_new_lines();
-        let Some(next) = self.epoch.0.checked_add(1).map(Epoch) else {
+        let on_device = match self.epoch_on_device() {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                serial_println!(
+                    "# COMMIT FAILED counter {counter}: reading the device after a failed \
+                     commit: {error}; the last acknowledged epoch is still {}",
+                    self.epoch
+                );
+                return;
+            }
+        };
+        let Some(next) = on_device.0.checked_add(1).map(Epoch) else {
             serial_println!(
-                "# COMMIT FAILED epoch space exhausted at {}; counter {counter} is not durable",
-                self.epoch
+                "# COMMIT FAILED epoch space exhausted at {on_device}; counter {counter} is not \
+                 durable"
             );
             return;
         };
@@ -216,18 +242,42 @@ impl Machine {
                 // The last flush of the commit has returned: this is the acknowledgement.
                 serial_println!("COMMIT {next} {counter}");
                 self.epoch = next;
+                self.commit_failed = false;
                 self.show(counter);
                 if self.halt_after_epoch == Some(next) {
                     serial_println!("HALT {next}");
                     debug_exit::exit(ExitCode::SUCCESS);
                 }
             }
-            Err(error) => serial_println!(
-                "# COMMIT FAILED epoch {next} counter {counter}: {error}; the last durable \
-                 epoch is still {}",
-                self.epoch
-            ),
+            Err(error) => {
+                self.commit_failed = true;
+                serial_println!(
+                    "# COMMIT FAILED epoch {next} counter {counter}: {error}; the last \
+                     acknowledged epoch is still {}",
+                    self.epoch
+                );
+            }
         }
+    }
+
+    /// The epoch the next commit must be later than: the acknowledged one, or a later
+    /// one that a failed commit left on the device without an acknowledgement.
+    ///
+    /// The device is read only after a failed commit. While commits succeed it holds
+    /// what was acknowledged.
+    fn epoch_on_device(&mut self) -> Result<Epoch, SlotError> {
+        if !self.commit_failed {
+            return Ok(self.epoch);
+        }
+        let found =
+            tardis_slot::recover_exec(&mut self.device)?.map_or(Epoch(0), |(_, image)| image.epoch);
+        if found > self.epoch {
+            serial_println!(
+                "# DEVICE holds epoch {found}, which a failed commit wrote and did not \
+                 acknowledge; the next commit is for the epoch after it"
+            );
+        }
+        Ok(found.max(self.epoch))
     }
 
     /// Makes the stopped task durable as epoch `epoch`.

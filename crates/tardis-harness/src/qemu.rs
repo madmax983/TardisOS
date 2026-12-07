@@ -5,6 +5,8 @@
 //! checkpoint disk is a raw file whose flushes reach the host, and the serial port is
 //! the standard output of the process, where the harness reads it.
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::num::NonZeroU32;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -101,18 +103,102 @@ fn escape_commas(path: &Path) -> OsString {
 pub enum DiskFault {
     /// Every flush of the guest fails with an I/O error. Reads and writes succeed.
     FlushFails,
+    /// Only the n-th flush of the boot fails with an I/O error; 1 is the first. Every
+    /// other request succeeds, so the device is healthy again right after.
+    ///
+    /// A commit on a device whose last commit succeeded is three flushes: one before
+    /// the first write, one after the payload, and the final one after the header. So
+    /// 3 fails the final flush of the first commit of the boot, when the header is
+    /// already on the device.
+    FlushFailsOnce(NonZeroU32),
 }
 
+/// The first line of every `blkdebug` configuration the harness writes, before the
+/// name of the fault. QEMU reads it as a comment; the model machine reads the fault
+/// from it.
+const FAULT_MARKER: &str = "# tardis-harness disk fault: ";
+
 impl DiskFault {
-    /// The `blkdebug` configuration that injects the fault.
-    #[must_use]
-    pub const fn blkdebug_config(self) -> &'static str {
+    /// The name of the fault in the first line of its configuration.
+    fn name(self) -> String {
         match self {
-            Self::FlushFails => {
-                "[inject-error]\nevent = \"flush_to_disk\"\nerrno = \"5\"\nonce = \"off\"\n"
-            }
+            Self::FlushFails => "flush-fails".to_owned(),
+            Self::FlushFailsOnce(nth) => format!("flush-fails-once {nth}"),
         }
     }
+
+    /// The `blkdebug` configuration that injects the fault.
+    ///
+    /// For [`DiskFault::FlushFailsOnce`] the configuration counts flushes with the
+    /// state of `blkdebug`: the state starts at 1, every flush moves it up by one, and
+    /// the error is injected in the state of the n-th flush.
+    #[must_use]
+    pub fn blkdebug_config(self) -> String {
+        let mut text = format!("{FAULT_MARKER}{}\n", self.name());
+        match self {
+            Self::FlushFails => text.push_str(
+                "[inject-error]\nevent = \"flush_to_disk\"\nerrno = \"5\"\nonce = \"off\"\n",
+            ),
+            Self::FlushFailsOnce(nth) => {
+                let _ = write!(
+                    text,
+                    "[inject-error]\nevent = \"flush_to_disk\"\nstate = \"{nth}\"\nerrno = \"5\"\n\
+                     once = \"on\"\n"
+                );
+                for state in 1..=nth.get() {
+                    let _ = write!(
+                        text,
+                        "\n[set-state]\nevent = \"flush_to_disk\"\nstate = \"{state}\"\n\
+                         new_state = \"{}\"\n",
+                        u64::from(state) + 1
+                    );
+                }
+            }
+        }
+        text
+    }
+
+    /// The fault a configuration written by [`blkdebug_config`](Self::blkdebug_config)
+    /// injects; `None` for any other text.
+    #[must_use]
+    pub fn from_blkdebug_config(text: &str) -> Option<Self> {
+        let name = text.lines().next()?.strip_prefix(FAULT_MARKER)?;
+        let fault = match name.split_once(' ') {
+            None if name == "flush-fails" => Self::FlushFails,
+            Some(("flush-fails-once", nth)) => Self::FlushFailsOnce(nth.parse().ok()?),
+            _ => return None,
+        };
+        (fault.blkdebug_config() == text).then_some(fault)
+    }
+
+    /// Whether the `flush`-th flush of a boot fails; 1 is the first.
+    #[must_use]
+    pub const fn fails_flush(self, flush: u64) -> bool {
+        match self {
+            Self::FlushFails => true,
+            Self::FlushFailsOnce(nth) => flush == nth.get() as u64,
+        }
+    }
+}
+
+/// The image path and the fault in the `file=` value of the checkpoint drive: a plain
+/// path, or `blkdebug:<configuration>:<image>`.
+///
+/// # Errors
+///
+/// When the configuration of a `blkdebug:` value cannot be read or was not written by
+/// [`DiskFault::blkdebug_config`].
+pub fn parse_disk_file(file: &str) -> Result<(PathBuf, Option<DiskFault>)> {
+    let Some(rest) = file.strip_prefix("blkdebug:") else {
+        return Ok((PathBuf::from(file), None));
+    };
+    let (config, image) = rest
+        .split_once(':')
+        .with_context(|| format!("{file:?} is not blkdebug:<configuration>:<image>"))?;
+    let text = std::fs::read_to_string(config).with_context(|| format!("reading {config}"))?;
+    let fault = DiskFault::from_blkdebug_config(&text)
+        .with_context(|| format!("{config} is not a fault configuration of the harness"))?;
+    Ok((PathBuf::from(image), Some(fault)))
 }
 
 /// Everything that varies between two QEMU runs of the harness.
@@ -467,7 +553,7 @@ mod tests {
         let machine = faulty.spawn().unwrap();
         machine.wait().await.unwrap();
         let text = std::fs::read_to_string(faulty.blkdebug_config_path()).unwrap();
-        assert!(text.starts_with("[inject-error]\n"));
+        assert!(text.starts_with("# tardis-harness disk fault: flush-fails\n[inject-error]\n"));
         assert!(text.contains("event = \"flush_to_disk\""));
 
         let colon = QemuConfig::new("/tmp/t.iso", dir.path().join("a:b.img"))
@@ -481,6 +567,70 @@ mod tests {
             .disk_fault(Some(DiskFault::FlushFails));
         let message = nowhere.spawn().unwrap_err().to_string();
         assert!(message.contains("disk.img.blkdebug"));
+    }
+
+    #[test]
+    fn a_single_failing_flush_is_counted_with_blkdebug_states() {
+        let third = DiskFault::FlushFailsOnce(NonZeroU32::new(3).unwrap());
+        let text = third.blkdebug_config();
+        assert_eq!(
+            text,
+            "# tardis-harness disk fault: flush-fails-once 3\n\
+             [inject-error]\nevent = \"flush_to_disk\"\nstate = \"3\"\nerrno = \"5\"\nonce = \"on\"\n\
+             \n[set-state]\nevent = \"flush_to_disk\"\nstate = \"1\"\nnew_state = \"2\"\n\
+             \n[set-state]\nevent = \"flush_to_disk\"\nstate = \"2\"\nnew_state = \"3\"\n\
+             \n[set-state]\nevent = \"flush_to_disk\"\nstate = \"3\"\nnew_state = \"4\"\n"
+        );
+        assert_eq!(
+            (1..=5).map(|n| third.fails_flush(n)).collect::<Vec<_>>(),
+            [false, false, true, false, false]
+        );
+        assert!(DiskFault::FlushFails.fails_flush(1) && DiskFault::FlushFails.fails_flush(99));
+    }
+
+    #[test]
+    fn a_fault_is_read_back_from_its_configuration_only() {
+        for fault in [
+            DiskFault::FlushFails,
+            DiskFault::FlushFailsOnce(NonZeroU32::MIN),
+            DiskFault::FlushFailsOnce(NonZeroU32::new(7).unwrap()),
+        ] {
+            let text = fault.blkdebug_config();
+            assert_eq!(DiskFault::from_blkdebug_config(&text), Some(fault));
+            // Anything changed after the first line is not the harness's configuration.
+            assert_eq!(DiskFault::from_blkdebug_config(&format!("{text}\n")), None);
+        }
+        for text in [
+            "",
+            "[inject-error]\n",
+            "# tardis-harness disk fault: explode\n",
+            "# tardis-harness disk fault: flush-fails-once 0\n",
+            "# tardis-harness disk fault: flush-fails-once\n",
+            "# tardis-harness disk fault: flush-fails now\n",
+        ] {
+            assert_eq!(DiskFault::from_blkdebug_config(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_disk_file_value_names_the_image_and_the_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            parse_disk_file("/tmp/disk.img").unwrap(),
+            (PathBuf::from("/tmp/disk.img"), None)
+        );
+        let config = dir.path().join("disk.img.blkdebug");
+        std::fs::write(&config, DiskFault::FlushFails.blkdebug_config()).unwrap();
+        let value = format!("blkdebug:{}:/tmp/disk.img", config.display());
+        assert_eq!(
+            parse_disk_file(&value).unwrap(),
+            (PathBuf::from("/tmp/disk.img"), Some(DiskFault::FlushFails))
+        );
+        std::fs::write(&config, "[inject-error]\n").unwrap();
+        let foreign = parse_disk_file(&value).unwrap_err().to_string();
+        assert!(foreign.contains("not a fault configuration"), "{foreign}");
+        assert!(parse_disk_file("blkdebug:/no/such/file:/tmp/disk.img").is_err());
+        assert!(parse_disk_file("blkdebug:only-one-part").is_err());
     }
 
     #[test]

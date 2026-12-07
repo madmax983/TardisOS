@@ -123,3 +123,51 @@ impl StepTrigger for LapicTrigger {
         self.lapic.end_of_interrupt();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arming(steps: u64, path: u32) -> Result<u32, TriggerError> {
+        // SAFETY: the registers are never accessed: `arming` only computes the address
+        // of one and the value to store there.
+        let trigger = LapicTrigger::new(unsafe { Lapic::assume_init() });
+        let arming = trigger.arming(MachineSteps(steps), ResumePath(path))?;
+        assert_eq!(arming.register, trigger.lapic.initial_count_register());
+        Ok(arming.value)
+    }
+
+    const fn out_of_range(steps: u64, path: u32) -> Result<u32, TriggerError> {
+        Err(TriggerError::OutOfRange { steps, path })
+    }
+
+    #[test]
+    fn the_count_is_the_steps_less_one_plus_the_resume_path() {
+        // The timer fires `count + 1` instructions after the store, `path` of which are
+        // the kernel's.
+        assert_eq!(arming(10_000_000, 16), Ok(10_000_015));
+        assert_eq!(arming(2, 16), Ok(17));
+        assert_eq!(arming(1, 16), Ok(16));
+        assert_eq!(arming(5, 0), Ok(4));
+        // The largest interval the build script accepts.
+        assert_eq!(arming((1 << 32) - 16, 16), Ok(u32::MAX));
+    }
+
+    #[test]
+    fn intervals_the_counter_cannot_hold_are_refused() {
+        assert_eq!(arming(0, 16), out_of_range(0, 16));
+        // One step and no resume path would be a count of zero, which never fires.
+        assert_eq!(arming(1, 0), out_of_range(1, 0));
+        assert_eq!(arming((1 << 32) - 15, 16), out_of_range((1 << 32) - 15, 16));
+        assert_eq!(arming(1 << 32, 1), out_of_range(1 << 32, 1));
+        assert_eq!(arming(u64::MAX, 16), out_of_range(u64::MAX, 16));
+        assert_eq!(arming(u64::MAX, 0), out_of_range(u64::MAX, 0));
+    }
+
+    #[test]
+    fn the_trigger_uses_the_timer_vector() {
+        // SAFETY: as in `arming`.
+        let trigger = LapicTrigger::new(unsafe { Lapic::assume_init() });
+        assert_eq!(trigger.vector(), TIMER_VECTOR);
+    }
+}

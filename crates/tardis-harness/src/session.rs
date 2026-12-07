@@ -14,8 +14,8 @@ use tardis_slot::Epoch;
 use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
 
-use crate::image::DiskImage;
-use crate::kill::{KillPlan, KillSchedule, KillTracker};
+use crate::image::{inspect_bytes, DiskImage, SlotState};
+use crate::kill::{KillPlan, KillSchedule, KillTracker, DISK_POLL};
 use crate::qemu::{
     default_iso_path, default_qemu_program, ensure_iso_exists, DiskFault, QemuConfig,
 };
@@ -114,6 +114,62 @@ impl BootTranscript {
         }
         text
     }
+}
+
+/// Where a kill found the checkpoint device, read from the image after the boot.
+///
+/// A schedule passes whether or not its kills met a commit, so a run reports how many
+/// did: a run whose kills all landed between commits has tested less than it seems.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KillLanding {
+    /// No commit was in flight: the boot left the image as it found it, or every
+    /// checkpoint on it was acknowledged.
+    BetweenCommits,
+    /// Inside a commit, before its commit point: a slot the boot wrote does not hold a
+    /// valid checkpoint.
+    BeforeCommitPoint,
+    /// After the commit point and before the acknowledgement: the image holds an epoch
+    /// later than any the boot reported or acknowledged.
+    Unacknowledged,
+}
+
+/// Where the end of `boot` found the image: `before` and `after` are the bytes of the
+/// image before and after the boot.
+///
+/// # Errors
+///
+/// When the two are not images of the same geometry.
+pub fn classify_landing(
+    before: &[u8],
+    after: &[u8],
+    geometry: tardis_slot::Geometry,
+    boot: &BootTranscript,
+) -> Result<KillLanding> {
+    let report = inspect_bytes(after, geometry)?;
+    inspect_bytes(before, geometry).context("the image before the boot")?;
+    // Both are images of `geometry`, so they have the same length.
+    let half = after.len() / 2;
+    let written_and_invalid = |state: SlotState, changed: bool| state.epoch().is_none() && changed;
+    if written_and_invalid(report.a, before[..half] != after[..half])
+        || written_and_invalid(report.b, before[half..] != after[half..])
+    {
+        return Ok(KillLanding::BeforeCommitPoint);
+    }
+    let known = boot
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            SerialEvent::Resume { epoch, .. } | SerialEvent::Commit { epoch, .. } => Some(*epoch),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(Epoch(0));
+    let on_image = report.a.epoch().max(report.b.epoch()).unwrap_or(Epoch(0));
+    Ok(if before != after && on_image > known {
+        KillLanding::Unacknowledged
+    } else {
+        KillLanding::BetweenCommits
+    })
 }
 
 /// A picture of the guest's display, taken through QMP during a boot.
@@ -284,6 +340,8 @@ impl BootSession {
         let mut killed = false;
         let mut timed_out = false;
         let mut buffer = vec![0; 64 * 1024];
+        // The last look at the image, while a plan watches it.
+        let mut image: Option<Vec<u8>> = None;
 
         loop {
             let kill_at = if killed {
@@ -301,6 +359,13 @@ impl BootSession {
                     machine.kill()?;
                     timed_out = true;
                 }
+                () = tokio::time::sleep(DISK_POLL), if !killed && tracker.watches_disk() => {
+                    let now = self.disk.read_bytes()?;
+                    if image.as_ref().is_some_and(|last| *last != now) {
+                        tracker.observe_disk_change(start.elapsed());
+                    }
+                    image = Some(now);
+                }
                 read = serial.read(&mut buffer) => {
                     let read = read.context("reading the serial stream")?;
                     if read == 0 {
@@ -316,6 +381,10 @@ impl BootSession {
                     }
                     if let Some((shot, _)) = screendump.take_if(|(_, due)| due.deadline().is_some()) {
                         QmpClient::connect(&shot.socket).await?.screendump(&shot.file).await?;
+                    }
+                    if tracker.watches_disk() && image.is_none() {
+                        // The watch starts with the image as the awaited event left it.
+                        image = Some(self.disk.read_bytes()?);
                     }
                 }
             }
@@ -352,16 +421,41 @@ impl BootSession {
     ///
     /// When a boot fails (see [`BootSession::boot`]).
     pub async fn run_schedule(&self, schedule: &KillSchedule) -> Result<Vec<BootTranscript>> {
+        Ok(self.run_schedule_observed(schedule).await?.0)
+    }
+
+    /// [`run_schedule`](Self::run_schedule), and where each kill of the schedule found
+    /// the image: one [`KillLanding`] per boot of the schedule, none for the final boot.
+    ///
+    /// # Errors
+    ///
+    /// When a boot fails (see [`BootSession::boot`]) or the image cannot be read.
+    pub async fn run_schedule_observed(
+        &self,
+        schedule: &KillSchedule,
+    ) -> Result<(Vec<BootTranscript>, Vec<KillLanding>)> {
         let mut transcripts = Vec::with_capacity(schedule.boots.len() + 1);
+        let mut landings = Vec::with_capacity(schedule.boots.len());
         let last = KillPlan::at_first(EventKind::BootReport);
+        let mut before = self.disk.read_bytes()?;
         for (boot, plan) in schedule.boots.iter().chain([&last]).enumerate() {
             let transcript = self
                 .boot(&BootRequest::kill(*plan))
                 .await
                 .with_context(|| format!("boot {boot} of schedule [{schedule}]"))?;
+            if boot < schedule.boots.len() {
+                let after = self.disk.read_bytes()?;
+                landings.push(classify_landing(
+                    &before,
+                    &after,
+                    self.disk.geometry(),
+                    &transcript,
+                )?);
+                before = after;
+            }
             transcripts.push(transcript);
         }
-        Ok(transcripts)
+        Ok((transcripts, landings))
     }
 }
 
@@ -412,6 +506,82 @@ mod tests {
         assert_eq!(boot.ticks().count(), 2);
         assert_eq!(boot.diagnostics().collect::<Vec<_>>(), ["hello"]);
         assert_eq!(transcript(Vec::new()).boot_report(), None);
+    }
+
+    #[test]
+    fn a_kill_is_classified_by_what_it_left_on_the_image() {
+        use tardis_slot::{commit_exec, CellId, CheckpointImage, SlotId};
+
+        use crate::image::{Damage, FileDevice, Region, DEFAULT_GEOMETRY};
+
+        let dir = tempfile::tempdir().unwrap();
+        let disk = DiskImage::create_blank(dir.path().join("disk.img"), DEFAULT_GEOMETRY).unwrap();
+        let commit = |epoch: u64| {
+            let image = CheckpointImage {
+                epoch: Epoch(epoch),
+                cells: vec![(CellId(0), vec![epoch.to_le_bytes()[0]; 700])],
+            };
+            commit_exec(&mut FileDevice::open(disk.path()).unwrap(), &image).unwrap();
+            disk.read_bytes().unwrap()
+        };
+        let blank = disk.read_bytes().unwrap();
+        let epoch_1 = commit(1);
+        let epoch_2 = commit(2);
+        let landing = |before: &[u8], after: &[u8], events: Vec<SerialEvent>| {
+            classify_landing(before, after, DEFAULT_GEOMETRY, &transcript(events)).unwrap()
+        };
+        let fresh = SerialEvent::NoValidCheckpoint;
+        let ack = |epoch: u64| SerialEvent::Commit {
+            epoch: Epoch(epoch),
+            counter: Counter(epoch),
+        };
+        let resume = |epoch: u64| SerialEvent::Resume {
+            epoch: Epoch(epoch),
+            counter: Counter(epoch),
+        };
+
+        // Nothing written, or everything written was acknowledged.
+        assert_eq!(landing(&blank, &blank, vec![]), KillLanding::BetweenCommits);
+        assert_eq!(
+            landing(&blank, &epoch_1, vec![fresh.clone(), ack(1)]),
+            KillLanding::BetweenCommits
+        );
+        assert_eq!(
+            landing(&epoch_1, &epoch_1, vec![resume(1)]),
+            KillLanding::BetweenCommits
+        );
+        // The header is on the image and the boot did not print COMMIT for it.
+        assert_eq!(
+            landing(&blank, &epoch_1, vec![fresh.clone()]),
+            KillLanding::Unacknowledged
+        );
+        assert_eq!(
+            landing(&epoch_1, &epoch_2, vec![resume(1)]),
+            KillLanding::Unacknowledged
+        );
+        // The payload of the first commit is on the image, its header is not.
+        disk.corrupt(SlotId::A, Region::Header, Damage::Zero)
+            .unwrap();
+        let cut = disk.read_bytes().unwrap();
+        assert_eq!(
+            landing(&blank, &cut, vec![fresh]),
+            KillLanding::BeforeCommitPoint
+        );
+        // The same image met again by a boot that wrote nothing.
+        assert_eq!(
+            landing(&cut, &cut, vec![resume(2)]),
+            KillLanding::BetweenCommits
+        );
+        // A slot left invalid by an earlier boot does not count for a later commit
+        // that was acknowledged in the other slot.
+        assert_eq!(
+            landing(&epoch_1, &epoch_2, vec![resume(1), ack(2)]),
+            KillLanding::BetweenCommits
+        );
+
+        let boot = transcript(vec![]);
+        assert!(classify_landing(&blank[1..], &blank, DEFAULT_GEOMETRY, &boot).is_err());
+        assert!(classify_landing(&blank, &blank[1..], DEFAULT_GEOMETRY, &boot).is_err());
     }
 
     #[test]

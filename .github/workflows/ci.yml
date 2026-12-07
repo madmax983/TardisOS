@@ -6,6 +6,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Started by hand: also runs the long kill campaign (job `kill-campaign`).
+  workflow_dispatch:
+    inputs:
+      schedules_per_part:
+        description: Kill schedules per part; ten parts run
+        default: "100"
 
 env:
   CARGO_TERM_COLOR: always
@@ -36,10 +42,16 @@ jobs:
       - run: verusfmt --check crates/tardis-slot/src/*.rs
       - run: cargo clippy --all-targets -- -D warnings
       - run: scripts/test-verify-guard.sh
+      # The kernel is linted three ways: for its target, with its optional feature (or
+      # the cfg-gated module goes unchecked), and as the host build of its unit tests.
       - run: cargo clippy -p tardis-kernel --target x86_64-unknown-none -- -D warnings
+      - run: cargo clippy -p tardis-kernel --target x86_64-unknown-none --all-features -- -D warnings
+      - run: cargo clippy -p tardis-kernel --lib --tests -- -D warnings
       - run: scripts/build-kernel.sh
       # Includes the QEMU rows of the RED table and the cross-host determinism digest.
       - run: cargo test
+      # The pure parts of the kernel, on the host.
+      - run: cargo test -p tardis-kernel --lib
       - run: cargo build -p tardis-slot --target x86_64-unknown-none
       - run: cargo llvm-cov -p tardis-slot --fail-under-lines 85
       - run: cargo llvm-cov -p tardis-harness --lib --bins --test model --fail-under-lines 85
@@ -79,3 +91,38 @@ jobs:
         run: cargo +nightly clippy --all-targets -- -D warnings
       - working-directory: crates/tardis-slot
         run: cargo +nightly fuzz build
+
+  # The kill run of the definition of done: ten parts with different seeds, 1,000
+  # schedules with the default input. Only when the workflow is started by hand.
+  kill-campaign:
+    name: kill schedules (part ${{ matrix.part }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Install QEMU, xorriso and Limine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 xorriso
+          git clone --depth 1 --branch v8.x-binary https://github.com/limine-bootloader/limine "$HOME/limine"
+          make -C "$HOME/limine"
+          echo "$HOME/limine" >> "$GITHUB_PATH"
+          echo "LIMINE_DIR=$HOME/limine" >> "$GITHUB_ENV"
+      - run: scripts/build-kernel.sh
+      - name: Run the schedules
+        env:
+          TARDIS_KILL_SEED: ${{ matrix.part }}
+          TARDIS_KILL_SCHEDULES: ${{ inputs.schedules_per_part }}
+          TARDIS_KILL_LOG: ${{ github.workspace }}/kill-schedules-${{ matrix.part }}.log
+        run: cargo test -p tardis-harness --test qemu kill -- --nocapture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kill-schedules-${{ matrix.part }}
+          path: kill-schedules-${{ matrix.part }}.log

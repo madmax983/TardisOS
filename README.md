@@ -53,8 +53,8 @@ counter and the epoch on the framebuffer. The serial line is the test oracle.
 | Crate | Role | Checked by |
 |---|---|---|
 | [`crates/tardis-slot`](crates/tardis-slot/README.md) | Two-slot checkpoint storage: codec, `recover_exec`, `commit_exec`, the `BlockDevice` trait. `no_std` | Verus proofs, host tests against a tearing device, fuzzing |
-| [`crates/tardis-kernel`](crates/tardis-kernel/README.md) | The kernel: boot, serial, virtio-blk, the counter task, the instruction-count trigger, commit and recovery, the framebuffer | Booted under QEMU by the harness |
-| [`crates/tardis-harness`](crates/tardis-harness) | QEMU launcher, kill scheduler, serial parser, image corrupter, property checkers | Its own unit tests and a model machine |
+| [`crates/tardis-kernel`](crates/tardis-kernel/README.md) | The kernel: boot, serial, virtio-blk, the counter task, the instruction-count trigger, commit and recovery, the framebuffer | Booted under QEMU by the harness; host unit tests for its pure code |
+| [`crates/tardis-harness`](crates/tardis-harness/README.md) | QEMU launcher, kill scheduler, serial parser, image corrupter, property checkers | Its own unit tests and a model machine |
 
 ```mermaid
 flowchart LR
@@ -90,7 +90,7 @@ flowchart TD
     D --> E[Cells: context + code, state, ring, stack pages<br/>ascending cell ids, epoch + 1]
     E --> F[tardis_slot::commit_exec:<br/>payload into the older slot, flush, header, flush]
     F -->|Ok| G[COMMIT epoch counter]
-    F -->|Err| X[# COMMIT FAILED, not acknowledged]
+    F -->|Err| X[# COMMIT FAILED, not acknowledged<br/>next stop: read the device, commit past what it holds]
     G --> A
     X --> A
     K((kill at any instant)) -.-> R
@@ -111,6 +111,8 @@ The kernel ISO needs `xorriso`, the `limine` host tool and the Limine v8 BIOS bi
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo clippy -p tardis-kernel --target x86_64-unknown-none -- -D warnings
+cargo clippy -p tardis-kernel --target x86_64-unknown-none --all-features -- -D warnings
+cargo clippy -p tardis-kernel --lib --tests -- -D warnings
 
 # Proofs (needs Verus 0.2026.12.06)
 scripts/verify.sh
@@ -118,6 +120,7 @@ scripts/verify.sh
 # Host tests: the slot crate, the harness, and the scenarios against a model machine
 cargo test -p tardis-slot
 cargo test -p tardis-harness --lib --test model
+cargo test -p tardis-kernel --lib          # the kernel's pure code, on the host
 
 # The kernel under QEMU: every QEMU row of the RED table
 scripts/build-kernel.sh
@@ -125,7 +128,7 @@ cargo test -p tardis-harness --test qemu
 ```
 
 A bare `cargo test` runs all of the above test binaries, so it needs the ISO. Do not pass
-`--workspace` to host commands: the kernel only builds for `x86_64-unknown-none`.
+`--workspace` to host commands: the kernel binary only builds for `x86_64-unknown-none`.
 
 Longer runs:
 

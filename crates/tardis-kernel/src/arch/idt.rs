@@ -20,7 +20,7 @@ use core::mem::size_of;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 use super::cpu::read_cr2;
-use super::gdt::{FATAL_IST, KERNEL_CODE};
+use super::gdt::{IstIndex, FATAL_IST, KERNEL_CODE};
 use crate::cell::BootCell;
 use crate::debug_exit::{self, ExitCode};
 use crate::serial_println;
@@ -161,11 +161,15 @@ impl Gate {
     /// A present ring-0 interrupt gate, which enters with interrupts disabled.
     // The three casts cut the address into the fields of the descriptor.
     #[allow(clippy::cast_possible_truncation)]
-    const fn interrupt(address: u64, ist: u8) -> Self {
+    const fn interrupt(address: u64, ist: Option<IstIndex>) -> Self {
         Self {
             offset_low: address as u16,
             selector: KERNEL_CODE,
-            ist,
+            // 0 keeps the stack of the interrupted code.
+            ist: match ist {
+                Some(ist) => ist.gate_field(),
+                None => 0,
+            },
             type_attributes: 0x8e,
             offset_middle: (address >> 16) as u16,
             offset_high: (address >> 32) as u32,
@@ -205,11 +209,7 @@ pub unsafe fn init() {
     // emitted by the build script. The loaded table is a static and lives forever.
     unsafe {
         for (vector, &stub) in isr_stub_table.iter().enumerate() {
-            let ist = if vector == DOUBLE_FAULT || vector == NMI {
-                FATAL_IST
-            } else {
-                0
-            };
+            let ist = (vector == DOUBLE_FAULT || vector == NMI).then_some(FATAL_IST);
             (*idt)[vector] = Gate::interrupt(stub, ist);
         }
         let pointer = TablePointer {
@@ -228,19 +228,19 @@ pub fn set_handler(vector: Vector, handler: Handler) {
     HANDLERS[usize::from(vector.0)].store(handler as *mut (), Ordering::SeqCst);
 }
 
-/// Makes `vector` switch to interrupt stack `ist` (1-based index into the TSS) on entry,
-/// whatever stack the interrupted code was on.
+/// Makes `vector` switch to interrupt stack `ist` on entry, whatever stack the
+/// interrupted code was on.
 ///
 /// # Safety
 ///
-/// Call after [`init`], with interrupts disabled, and with an `ist` whose stack
-/// [`super::gdt::init`] has set up.
-pub unsafe fn set_interrupt_stack(vector: Vector, ist: u8) {
+/// Call after [`init`] and [`super::gdt::init`], which sets up the stacks, with
+/// interrupts disabled.
+pub unsafe fn set_interrupt_stack(vector: Vector, ist: IstIndex) {
     let idt = IDT.as_ptr();
     // SAFETY: interrupts are off (the caller's contract) and there is one CPU, so the
     // gate is not in use while it is rewritten. The stub address does not change.
     unsafe {
-        (*idt)[usize::from(vector.0)].ist = ist;
+        (*idt)[usize::from(vector.0)].ist = ist.gate_field();
     }
 }
 

@@ -14,8 +14,10 @@ build = "build.rs"
 #   cargo build -p tardis-kernel --target x86_64-unknown-none --release
 #
 # It is a workspace member but not a default member, so host commands never see it.
+# The one exception is the library's unit tests, which run on the host:
+#
+#   cargo test -p tardis-kernel --lib
 [lib]
-test = false
 bench = false
 doctest = false
 

@@ -17,6 +17,15 @@ the map from RED table rows to tests.
 - The checkers in `src/check.rs` are pure and judge only transcripts. Fault-injection
   tests assert their expectations directly, because damage breaks the assumptions of
   the checkers.
+- A checker must not skip a boot because it has no boot report. A boot the harness
+  killed before the report is fine; a boot that left by itself is a violation
+  (`ExitWithoutHalt`). When you add a property, ask what a machine that dies early
+  does to it.
+- A new scenario for a defect comes with a model machine that has the defect
+  (`ModelFault`) and a test in `tests/model` that shows the scenario fails for it.
+- A long kill run must say where its kills landed (`KillLanding`). Do not remove the
+  `AfterDiskChange` share from `random_plan`: without it nine kills in ten miss the
+  commits.
 - The model machine is a test double for the harness, not a specification of the
   kernel. Do not cite a model test as evidence about the kernel.
 - `anyhow` for errors; `thiserror` only for `Violation`. No `unwrap()` outside tests.
@@ -34,6 +43,10 @@ the map from RED table rows to tests.
   `-drive if=ide,index=2,media=cdrom`. It also removes the serial port and the VGA card,
   which the command line adds back.
 - QEMU option lists split at commas; a comma in a path is doubled (`escape_commas`).
+- Changing `random_plan` changes which schedule a seed names. A log written before the
+  change then records other schedules under the same seeds; start a new log.
+- `blkdebug` counts flushes with its state, which starts at 1. The firmware and Limine
+  issue no guest flush, so the n-th flush of a boot is the kernel's n-th.
 - A `SIGKILL` of QEMU cannot lose a completed write (the host page cache survives), so
   these tests cannot detect a missing flush and rarely produce a torn sector. Those
   faults belong to the simulated device in `crates/tardis-slot/tests/slot`.

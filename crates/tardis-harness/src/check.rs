@@ -10,11 +10,24 @@
 //! | [`check_resume_bounds`] | A `RESUME` is at or after the last `COMMIT` seen, and at most the last `TICK` seen |
 //! | [`check_epochs_monotone`] | The epochs reported at boot never go backward |
 //! | [`check_zero_only_without_commit`] | `NO VALID CHECKPOINT` appears only while no commit was acknowledged |
-//! | [`check_boot_shape`] | Each boot reports once, before it counts, and its commits follow the report |
+//! | [`check_boot_shape`] | Each boot reports once, before it counts, explains a fresh start, commits in order, reports no panic, and leaves by itself only after `HALT` |
+//!
+//! Two kinds of `# ` lines are read by [`check_boot_shape`], by their first words:
+//! [`COMMIT_FAILED`] and [`PANIC`]. Every other diagnostic is free text, except that
+//! the lines after `NO VALID CHECKPOINT` must say `blank` or `damaged`.
 use tardis_slot::Epoch;
 
 use crate::serial::{Counter, SerialEvent};
-use crate::session::BootTranscript;
+use crate::session::{BootEnd, BootTranscript};
+
+/// How the `# ` line of a commit that was not acknowledged starts, after the `# `.
+///
+/// After such a line the next `COMMIT` of the boot may skip epochs: the failed commit
+/// may have left its checkpoint on the device, and the kernel then commits past it.
+pub const COMMIT_FAILED: &str = "COMMIT FAILED";
+
+/// How the `# ` line of a kernel panic starts, after the `# `.
+pub const PANIC: &str = "PANIC";
 
 /// The one switch for the upper bound of [`check_resume_bounds`].
 ///
@@ -133,6 +146,33 @@ pub enum Violation {
         /// The epoch of the `HALT`.
         epoch: Epoch,
     },
+    /// The machine left by itself without a `HALT` as its last line: it crashed, or the
+    /// kernel stopped at boot.
+    #[error("boot {boot}: the machine left by itself (exit code {code:?}) without a HALT")]
+    ExitWithoutHalt {
+        /// The boot.
+        boot: usize,
+        /// The exit code of the process, if it was not ended by a signal.
+        code: Option<i32>,
+    },
+    /// The kernel reported a panic.
+    #[error("boot {boot}: the kernel panicked: {line:?}")]
+    PanicReported {
+        /// The boot.
+        boot: usize,
+        /// The text of the diagnostic line.
+        line: String,
+    },
+    /// The boot counted or committed after `NO VALID CHECKPOINT` without a `# ` line in
+    /// between that says exactly one of `blank` and `damaged`.
+    #[error(
+        "boot {boot}: NO VALID CHECKPOINT is not followed by a `# ` line that says either \
+         blank or damaged"
+    )]
+    UnexplainedFreshStart {
+        /// The boot.
+        boot: usize,
+    },
     /// A complete line that is not part of the serial contract.
     #[error("boot {boot}: line outside the serial contract: {line:?}")]
     GarbageLine {
@@ -247,7 +287,13 @@ pub fn check_zero_only_without_commit(boots: &[BootTranscript]) -> Vec<Violation
 /// Each boot is well formed on its own:
 ///
 /// - at most one boot report, and no `TICK`, `COMMIT` or `HALT` before it;
-/// - `COMMIT` epochs count up by one from the reported epoch;
+/// - between `NO VALID CHECKPOINT` and the first `TICK`, `COMMIT` or `HALT`, the `# `
+///   lines say `blank` or `damaged` (any letter case), and not both;
+/// - `COMMIT` epochs count up by one from the reported epoch; only after a `# ` line
+///   that starts with [`COMMIT_FAILED`] may the next `COMMIT` skip epochs;
+/// - no `# ` line starts with [`PANIC`];
+/// - the machine leaves by itself only after `HALT`: a boot that the harness did not
+///   kill ends with that line;
 /// - `TICK` and `COMMIT` counters never go back, starting from the reported counter;
 /// - a `HALT` names the epoch of the last `COMMIT`;
 /// - no complete line outside the serial contract. A line cut by the kill is not a
@@ -256,77 +302,127 @@ pub fn check_zero_only_without_commit(boots: &[BootTranscript]) -> Vec<Violation
 pub fn check_boot_shape(boots: &[BootTranscript]) -> Vec<Violation> {
     let mut violations = Vec::new();
     for (boot, transcript) in boots.iter().enumerate() {
-        // The epoch and counter the boot has reached; `None` before the boot report.
-        let mut reached: Option<(Epoch, Counter)> = None;
-        let mut last_commit = None;
+        if let BootEnd::Exited(code) = transcript.end {
+            if !matches!(transcript.events.last(), Some(SerialEvent::Halt(_))) {
+                violations.push(Violation::ExitWithoutHalt { boot, code });
+            }
+        }
+        let mut shape = BootShape {
+            boot,
+            reached: None,
+            last_commit: None,
+            commit_failed: false,
+            fresh_start: None,
+        };
         for event in &transcript.events {
-            let counter_of_event = match event {
-                SerialEvent::Resume { epoch, counter } => {
-                    if reached.is_some() {
-                        violations.push(Violation::RepeatedBootReport { boot });
-                    }
-                    reached = Some((*epoch, *counter));
-                    continue;
-                }
-                SerialEvent::NoValidCheckpoint => {
-                    if reached.is_some() {
-                        violations.push(Violation::RepeatedBootReport { boot });
-                    }
-                    reached = Some((Epoch(0), Counter(0)));
-                    continue;
-                }
-                SerialEvent::Diagnostic(_) => continue,
-                SerialEvent::Garbage(line) => {
-                    violations.push(Violation::GarbageLine {
-                        boot,
-                        line: String::from_utf8_lossy(line).into_owned(),
-                    });
-                    continue;
-                }
-                SerialEvent::Tick(counter) | SerialEvent::Commit { counter, .. } => Some(*counter),
-                SerialEvent::Halt(_) => None,
-            };
-            let Some((epoch_reached, counter_reached)) = reached.as_mut() else {
-                violations.push(Violation::EventBeforeBootReport {
-                    boot,
-                    event: event.clone(),
-                });
-                continue;
-            };
-            if let Some(counter) = counter_of_event {
-                if counter < *counter_reached {
-                    violations.push(Violation::CounterWentBack {
-                        boot,
-                        event: event.clone(),
-                        previous: *counter_reached,
-                    });
-                }
-                *counter_reached = counter;
-            }
-            match event {
-                SerialEvent::Commit { epoch, .. } => {
-                    let expected = Epoch(epoch_reached.0.saturating_add(1));
-                    if *epoch != expected {
-                        violations.push(Violation::CommitOutOfSequence {
-                            boot,
-                            epoch: *epoch,
-                            expected,
-                        });
-                    }
-                    *epoch_reached = *epoch;
-                    last_commit = Some(*epoch);
-                }
-                SerialEvent::Halt(epoch) if last_commit != Some(*epoch) => {
-                    violations.push(Violation::HaltWithoutCommit {
-                        boot,
-                        epoch: *epoch,
-                    });
-                }
-                _ => {}
-            }
+            shape.judge(event, &mut violations);
         }
     }
     violations
+}
+
+/// What [`check_boot_shape`] knows about one boot while it reads its events.
+struct BootShape {
+    boot: usize,
+    /// The epoch and counter the boot has reached; `None` before the boot report.
+    reached: Option<(Epoch, Counter)>,
+    /// The epoch of the last `COMMIT`.
+    last_commit: Option<Epoch>,
+    /// A commit failed since the last `COMMIT` or the boot report.
+    commit_failed: bool,
+    /// After `NO VALID CHECKPOINT` and before the boot counts: whether the `# ` lines
+    /// said blank, and whether they said damaged.
+    fresh_start: Option<(bool, bool)>,
+}
+
+impl BootShape {
+    fn judge(&mut self, event: &SerialEvent, violations: &mut Vec<Violation>) {
+        let boot = self.boot;
+        let counter_of_event = match event {
+            SerialEvent::Resume { .. } | SerialEvent::NoValidCheckpoint => {
+                if self.reached.is_some() {
+                    violations.push(Violation::RepeatedBootReport { boot });
+                }
+                if let SerialEvent::Resume { epoch, counter } = event {
+                    self.reached = Some((*epoch, *counter));
+                } else {
+                    self.reached = Some((Epoch(0), Counter(0)));
+                    self.fresh_start = Some((false, false));
+                }
+                return;
+            }
+            SerialEvent::Diagnostic(text) => {
+                self.commit_failed |= text.starts_with(COMMIT_FAILED);
+                if text.starts_with(PANIC) {
+                    violations.push(Violation::PanicReported {
+                        boot,
+                        line: text.clone(),
+                    });
+                }
+                if let Some((blank, damaged)) = self.fresh_start.as_mut() {
+                    let text = text.to_lowercase();
+                    *blank |= text.contains("blank");
+                    *damaged |= text.contains("damaged");
+                }
+                return;
+            }
+            SerialEvent::Garbage(line) => {
+                violations.push(Violation::GarbageLine {
+                    boot,
+                    line: String::from_utf8_lossy(line).into_owned(),
+                });
+                return;
+            }
+            SerialEvent::Tick(counter) | SerialEvent::Commit { counter, .. } => Some(*counter),
+            SerialEvent::Halt(_) => None,
+        };
+        // The boot counts, commits or halts: a fresh start must be explained by now.
+        if let Some((blank, damaged)) = self.fresh_start.take() {
+            if blank == damaged {
+                violations.push(Violation::UnexplainedFreshStart { boot });
+            }
+        }
+        let Some((epoch_reached, counter_reached)) = self.reached.as_mut() else {
+            violations.push(Violation::EventBeforeBootReport {
+                boot,
+                event: event.clone(),
+            });
+            return;
+        };
+        if let Some(counter) = counter_of_event {
+            if counter < *counter_reached {
+                violations.push(Violation::CounterWentBack {
+                    boot,
+                    event: event.clone(),
+                    previous: *counter_reached,
+                });
+            }
+            *counter_reached = counter;
+        }
+        match event {
+            SerialEvent::Commit { epoch, .. } => {
+                let expected = Epoch(epoch_reached.0.saturating_add(1));
+                let skipped_after_failure = self.commit_failed && *epoch > expected;
+                self.commit_failed = false;
+                if *epoch != expected && !skipped_after_failure {
+                    violations.push(Violation::CommitOutOfSequence {
+                        boot,
+                        epoch: *epoch,
+                        expected,
+                    });
+                }
+                *epoch_reached = *epoch;
+                self.last_commit = Some(*epoch);
+            }
+            SerialEvent::Halt(epoch) if self.last_commit != Some(*epoch) => {
+                violations.push(Violation::HaltWithoutCommit {
+                    boot,
+                    epoch: *epoch,
+                });
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Every checker of this module, in the order of the module table.
@@ -344,7 +440,6 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::session::BootEnd;
 
     const ALL: CheckOptions = CheckOptions { upper_bound: true };
     const LOWER_ONLY: CheckOptions = CheckOptions { upper_bound: false };
@@ -369,12 +464,38 @@ mod tests {
 
     const FRESH: SerialEvent = SerialEvent::NoValidCheckpoint;
 
-    fn boot(events: &[SerialEvent]) -> BootTranscript {
+    fn diagnostic(text: &str) -> SerialEvent {
+        SerialEvent::Diagnostic(text.to_owned())
+    }
+
+    /// A boot that printed exactly `events` and was killed.
+    fn raw_boot(events: &[SerialEvent]) -> BootTranscript {
         BootTranscript {
             events: events.to_vec(),
             tail: Vec::new(),
             end: BootEnd::Killed,
             stderr: String::new(),
+        }
+    }
+
+    /// A killed boot that printed `events`, and after each `NO VALID CHECKPOINT` the
+    /// line a kernel prints for a blank device.
+    fn boot(events: &[SerialEvent]) -> BootTranscript {
+        let mut all = Vec::new();
+        for event in events {
+            all.push(event.clone());
+            if *event == FRESH {
+                all.push(diagnostic("DISK BLANK: all sectors are zero"));
+            }
+        }
+        raw_boot(&all)
+    }
+
+    /// A boot that printed `events` and then left by itself with `code`.
+    fn exited(events: &[SerialEvent], code: i32) -> BootTranscript {
+        BootTranscript {
+            end: BootEnd::Exited(Some(code)),
+            ..boot(events)
         }
     }
 
@@ -574,6 +695,143 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_may_skip_epochs_only_after_a_failed_commit() {
+        let failed = diagnostic("COMMIT FAILED epoch 3 counter 6: block device error");
+        // The failed commit left epoch 3 on the device; the kernel commits epoch 4.
+        let boots = [boot(&[
+            resume(2, 4),
+            tick(6),
+            failed.clone(),
+            tick(8),
+            commit(4, 8),
+            tick(10),
+            commit(5, 10),
+        ])];
+        assert_eq!(check_boot_shape(&boots), vec![]);
+        // The failure excuses one gap, not the next, and never a step back or a repeat.
+        let boots = [boot(&[
+            resume(2, 4),
+            failed.clone(),
+            commit(4, 8),
+            commit(6, 10),
+            failed.clone(),
+            commit(6, 12),
+            failed,
+            commit(5, 14),
+        ])];
+        assert_eq!(
+            check_boot_shape(&boots),
+            vec![
+                Violation::CommitOutOfSequence {
+                    boot: 0,
+                    epoch: Epoch(6),
+                    expected: Epoch(5),
+                },
+                Violation::CommitOutOfSequence {
+                    boot: 0,
+                    epoch: Epoch(6),
+                    expected: Epoch(7),
+                },
+                Violation::CommitOutOfSequence {
+                    boot: 0,
+                    epoch: Epoch(5),
+                    expected: Epoch(7),
+                },
+            ]
+        );
+        // Another diagnostic excuses nothing.
+        let boots = [boot(&[
+            resume(2, 4),
+            diagnostic("the last COMMIT FAILED"),
+            commit(4, 8),
+        ])];
+        assert_eq!(check_boot_shape(&boots).len(), 1);
+    }
+
+    #[test]
+    fn a_machine_that_leaves_by_itself_must_have_halted() {
+        let halt = SerialEvent::Halt(Epoch(1));
+        assert_eq!(
+            check_all(&[exited(&[FRESH, tick(1), commit(1, 1), halt], 33)], ALL),
+            vec![]
+        );
+        // A kernel that dies at boot although a checkpoint was acknowledged: no report
+        // to judge, so the exit itself is the violation.
+        let panic = diagnostic("PANIC recovery: block device error");
+        let boots = [
+            first_boot(),
+            exited(std::slice::from_ref(&panic), 71),
+            exited(&[], 2),
+            exited(&[resume(2, 4), tick(5)], 0),
+            BootTranscript {
+                end: BootEnd::Exited(None),
+                ..boot(&[])
+            },
+        ];
+        assert_eq!(
+            check_all(&boots, ALL),
+            vec![
+                Violation::ExitWithoutHalt {
+                    boot: 1,
+                    code: Some(71),
+                },
+                Violation::PanicReported {
+                    boot: 1,
+                    line: "PANIC recovery: block device error".to_owned(),
+                },
+                Violation::ExitWithoutHalt {
+                    boot: 2,
+                    code: Some(2),
+                },
+                Violation::ExitWithoutHalt {
+                    boot: 3,
+                    code: Some(0),
+                },
+                Violation::ExitWithoutHalt {
+                    boot: 4,
+                    code: None,
+                },
+            ]
+        );
+        // A panic line is a violation in a boot that was killed, too.
+        assert_eq!(check_boot_shape(&[boot(&[resume(1, 1), panic])]).len(), 1);
+    }
+
+    #[test]
+    fn a_fresh_start_says_blank_or_damaged_before_it_counts() {
+        let said = |lines: &[&str]| {
+            let mut events = vec![FRESH];
+            events.extend(lines.iter().map(|line| diagnostic(line)));
+            events.push(tick(1));
+            check_boot_shape(&[raw_boot(&events)])
+        };
+        assert_eq!(said(&["DISK BLANK: all 512 sectors are zero"]), vec![]);
+        assert_eq!(said(&["checkpoint device looked damaged"]), vec![]);
+        assert_eq!(
+            said(&["heap ready", "DISK DAMAGED: slot A: bad magic"]),
+            vec![]
+        );
+        let unexplained = vec![Violation::UnexplainedFreshStart { boot: 0 }];
+        assert_eq!(said(&[]), unexplained);
+        assert_eq!(
+            said(&["DISK UNCOMMITTED: both header sectors are zero"]),
+            unexplained
+        );
+        assert_eq!(said(&["DISK BLANK", "DISK DAMAGED"]), unexplained);
+        assert_eq!(said(&["blank or damaged"]), unexplained);
+        // A line after the first TICK is too late, and is judged once.
+        let late = raw_boot(&[FRESH, tick(1), diagnostic("DISK BLANK"), tick(2)]);
+        assert_eq!(check_boot_shape(&[late]), unexplained);
+        // A boot killed before it counted is not judged: the line may not have arrived.
+        assert_eq!(check_boot_shape(&[raw_boot(&[FRESH])]), vec![]);
+        // A RESUME needs no such line.
+        assert_eq!(
+            check_boot_shape(&[raw_boot(&[resume(1, 1), tick(2)])]),
+            vec![]
+        );
+    }
+
+    #[test]
     fn counters_do_not_go_back_within_a_boot() {
         let boots = [boot(&[resume(1, 10), tick(9), tick(12), commit(2, 11)])];
         assert_eq!(
@@ -611,7 +869,7 @@ mod tests {
 
     #[test]
     fn complete_garbage_lines_are_reported_and_cut_lines_are_not() {
-        let mut cut = boot(&[
+        let mut cut = raw_boot(&[
             FRESH,
             SerialEvent::Diagnostic("device looked blank".to_owned()),
             SerialEvent::Garbage(b"K 91".to_vec()),

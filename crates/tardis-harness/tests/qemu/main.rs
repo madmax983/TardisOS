@@ -74,6 +74,8 @@ fn rig() -> Rig {
             max_ticks: NonZeroU32::new(30).unwrap(),
             max_commits: NonZeroU32::new(3).unwrap(),
             max_event_delay: Duration::from_millis(30),
+            // A commit is a handful of writes; the later ones are the header's.
+            max_disk_changes: NonZeroU32::new(4).unwrap(),
         },
     }
 }
@@ -124,12 +126,24 @@ mod kill {
         pass(scenarios::kill_before_first_commit(&rig, dir.path()).await);
     }
 
+    /// RED table: interrupted first commit. A kill inside the first commit leaves a
+    /// device that is reported as damaged, not as blank.
+    #[tokio::test]
+    async fn inside_first_commit() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::kill_inside_first_commit(&rig, dir.path()).await);
+    }
+
     /// RED table: kill anywhere. Each `RESUME` counter is at least the last `COMMIT`
     /// seen and at most the last `TICK` seen; the counter resets only when no commit
-    /// was acknowledged.
+    /// was acknowledged; no boot panics or leaves by itself. A run of 50 schedules or
+    /// more must also have killed inside a commit at least once.
     #[test]
     fn anywhere() {
         judge(|result| &result.kill_anywhere);
+        if let Ok(results) = results() {
+            pass(scenarios::ensure_kills_met_commits(results));
+        }
     }
 
     /// RED table: epochs never regress, across the same schedules.
@@ -169,6 +183,15 @@ mod fault {
     async fn a_failed_commit_is_not_acknowledged() {
         let (rig, dir) = (rig(), scratch());
         pass(scenarios::a_failed_commit_is_not_acknowledged(&rig, dir.path()).await);
+    }
+
+    /// RED table: one failed flush. The commit it fails is not acknowledged, least of
+    /// all when it is the commit's final flush, and later commits succeed in the same
+    /// boot.
+    #[tokio::test]
+    async fn commits_resume_after_one_failed_flush() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::commits_resume_after_one_failed_flush(&rig, dir.path()).await);
     }
 }
 

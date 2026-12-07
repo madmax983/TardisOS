@@ -18,15 +18,33 @@ pub const KERNEL_DATA: u16 = 0x10;
 /// Selector of the task state segment.
 const TSS_SELECTOR: u16 = 0x18;
 
-/// Index (1-based, as the IDT encodes it) of the interrupt stack for fatal exceptions.
-pub const FATAL_IST: u8 = 1;
+/// The index of an interrupt stack in the task state segment, 1-based as an IDT gate
+/// encodes it. Only the stacks [`init`] sets up have an index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IstIndex(u8);
 
-/// Index (1-based) of the interrupt stack for the checkpoint trigger.
+impl IstIndex {
+    /// The value in the IST field of an IDT gate.
+    #[must_use]
+    pub const fn gate_field(self) -> u8 {
+        self.0
+    }
+
+    /// The position of the stack in the `ist` array of the task state segment.
+    const fn tss_slot(self) -> usize {
+        self.0 as usize - 1
+    }
+}
+
+/// The interrupt stack for fatal exceptions.
+pub const FATAL_IST: IstIndex = IstIndex(1);
+
+/// The interrupt stack for the checkpoint trigger.
 ///
 /// The trigger interrupts the task. Without a stack of its own the CPU would push the
 /// interrupt frame, and the kernel would run the whole commit, on the task's stack, and
 /// kernel bytes would end up in pages that are checkpointed.
-pub const TRIGGER_IST: u8 = 2;
+pub const TRIGGER_IST: IstIndex = IstIndex(2);
 
 const FATAL_STACK_SIZE: usize = 16 * 1024;
 /// Encoding and hashing a checkpoint run on this stack.
@@ -94,8 +112,8 @@ pub unsafe fn init() {
     // nothing else reads or writes the statics. The selectors loaded below name the
     // descriptors just written, and the far return lands on the next instruction.
     unsafe {
-        (*tss).ist[usize::from(FATAL_IST) - 1] = stack_top;
-        (*tss).ist[usize::from(TRIGGER_IST) - 1] = trigger_stack_top;
+        (*tss).ist[FATAL_IST.tss_slot()] = stack_top;
+        (*tss).ist[TRIGGER_IST.tss_slot()] = trigger_stack_top;
         // Available 64-bit TSS: type 0x9, present.
         (*gdt)[3] = (tss_limit & 0xffff)
             | ((tss_base & 0x00ff_ffff) << 16)

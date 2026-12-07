@@ -33,19 +33,27 @@ without sign or leading zeros:
 | `COMMIT <epoch> <counter>` | Printed only after the last flush of the commit returned |
 | `RESUME <epoch> <counter>` or `NO VALID CHECKPOINT` | Exactly one of them at boot, before any `TICK` |
 | `HALT <epoch>` | Clean stop after acknowledging the epoch in `opt/tardis/halt_after_epoch` |
-| `# <text>` | Diagnostics, ignored by the checkers |
+| `# <text>` | Diagnostics; the checkers read the three kinds below and ignore the rest |
 
 What the tests require beyond those shapes:
 
-- After `NO VALID CHECKPOINT`, a `# ` line contains the word `blank` when the device was
-  never committed to, and the word `damaged` otherwise (any letter case), never both.
+- After `NO VALID CHECKPOINT` and before the first `TICK`, a `# ` line contains the word
+  `blank` when every sector of the device is zero, and the word `damaged` otherwise (any
+  letter case), never both and never neither. Zero header sectors over data are damage:
+  that is what wiped headers leave, and also a first commit cut before its commit point.
+- A commit that is not acknowledged is reported with a line that starts with
+  `# COMMIT FAILED`. Such a commit never gets a `COMMIT`, before or after that line.
+- A line that starts with `# PANIC` is a violation in any boot.
+- The machine leaves by itself only after `HALT`. Any other exit is a violation, also
+  when the boot printed no report.
 - A `RESUME` counter is at most the last `TICK` printed before. So the task must finish
   printing `TICK c`, line feed included, before `c` can be part of a checkpoint.
 - A line is never interleaved with another: a `COMMIT` printed in the middle of a `TICK`
   line makes two garbage lines, which `check_boot_shape` reports.
 - The first `TICK` after `NO VALID CHECKPOINT` carries 0 or 1. `TICK` and `COMMIT`
   counters never go back within a boot; `COMMIT` epochs count up by one from the epoch of
-  the boot report.
+  the boot report. Only the first `COMMIT` after a `# COMMIT FAILED` line may skip
+  epochs: the failed commit may have left its checkpoint on the device.
 - After `HALT` the kernel leaves through `isa-debug-exit` (I/O port 0xf4), so the exit
   code of QEMU is odd.
 - A reboot is invisible in the slot bytes: resumed by recovery, the task takes the same
@@ -59,11 +67,11 @@ of the transcript.
 | Path | Contents |
 |---|---|
 | `src/serial.rs` | `SerialEvent`, `parse_line`, `LineSplitter` |
-| `src/qemu.rs` | `QemuConfig` (the fixed command line), `Machine` |
+| `src/qemu.rs` | `QemuConfig` (the fixed command line), `DiskFault` (`blkdebug`), `Machine` |
 | `src/qmp.rs` | `QmpClient`: screendumps |
-| `src/kill.rs` | `KillPlan`, `KillTracker`, seeded `KillSchedule` |
+| `src/kill.rs` | `KillPlan` (timed, on a serial event, on a change of the image), `KillTracker`, seeded `KillSchedule` |
 | `src/image.rs` | `DiskImage`, `DiskReport`, `Region`, `Damage`, `FileDevice` |
-| `src/session.rs` | `BootSession`, `BootRequest`, `BootTranscript` |
+| `src/session.rs` | `BootSession`, `BootRequest`, `BootTranscript`, `KillLanding` |
 | `src/check.rs` | The properties as pure functions; `CHECK_UPPER_BOUND` |
 | `src/campaign.rs` | `ScheduleLog`: the resumable log of a long kill run |
 | `src/model.rs`, `src/bin/` | The model machine, a stand-in for QEMU and kernel |
@@ -84,14 +92,53 @@ of the transcript.
 | Torn target slot | `fault::torn_target_slot` |
 | Damaged latest slot | `fault::damaged_latest_slot` |
 | Both slots damaged | `fault::both_slots_damaged` |
+| Failed commit | `fault::a_failed_commit_is_not_acknowledged` |
+| One failed flush | `fault::commits_resume_after_one_failed_flush` |
+| Headers wiped, first commit cut | `fault::both_slots_damaged` (the `both-headers-zero` case), `kill::inside_first_commit` |
+| A boot that dies | `kill::anywhere` judges it; shown by `tests/model`, `a_machine_that_dies_at_boot_fails_the_kill_schedules` |
+| Unexplained fresh start | `kill::anywhere`, and every scenario that calls the checkers |
+| Kills meet commits | `kill::anywhere` (from 50 schedules on), `kill::inside_first_commit` |
 | Determinism | `determinism::two_runs_are_identical`, `a_reboot_changes_no_bytes`, `a_recommit_reproduces_the_bytes`, `golden` |
 
 `display::a_screendump_shows_the_framebuffer` is not a row: it checks that the harness can
 take a picture through QMP.
 
+Every scenario also runs in `tests/model` against the model machine, and each defect a
+scenario was written for is shown there by a model machine that has it
+(`TARDIS_MODEL_FAULT`): `retry-same-epoch`, `ack-failed-commit`, `die-on-resume`,
+`unexplained-fresh-start`, `forget-checkpoint`, `early-ack`.
+
 `kill::anywhere` and `kill::epochs_never_regress` judge the same schedules, which are run
 once. The module documentation of `tests/qemu/main.rs` lists the environment variables
 and the command for the 1,000-schedule run.
+
+## Where the kills land
+
+A kill timed from a serial line seldom meets a write: the kernel prints while the task
+is stopped and writes the image only during a commit, a few milliseconds every interval.
+So three kills in ten of a random schedule are `KillPlan::AfterDiskChange`: they wait
+for the boot report or a `COMMIT`, then for the image to be seen to change (the session
+compares it with its last look every 250 µs), and fire then or a short random delay
+later.
+
+After every kill of a schedule the image is classified (`KillLanding`): between commits,
+inside a commit before its commit point (a slot the boot wrote is not valid), or after
+the commit point and unacknowledged (the image holds a later epoch than the boot
+printed). Each log line has `kills-in-commit=<n>/<kills>`, the run prints the totals,
+and a run of 50 schedules or more fails if no kill landed inside a commit.
+
+```sh
+grep -o 'kills-in-commit=[0-9]*' kill-schedules.log | cut -d= -f2 | paste -sd+ | bc
+```
+
+## Disk faults
+
+`DiskFault` makes QEMU's `blkdebug` driver fail requests of the checkpoint device for
+one boot: `FlushFails` fails every flush, `FlushFailsOnce(n)` only the n-th flush of the
+boot, counted with `blkdebug` states. A commit on a healthy device is three flushes, so
+`FlushFailsOnce(3)` fails the final flush of the first commit, when the header is
+already on the device. The model machine reads the same configuration file and fails
+the same flushes.
 
 ## The golden digests
 

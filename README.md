@@ -40,6 +40,11 @@ COMMIT 3 28                             COMMIT 4 38
 Replace `-display none` with `-display gtk` (or take a screendump through QMP) to see the
 counter and the epoch on the framebuffer. The serial line is the test oracle.
 
+`scripts/record-demo.sh` does all of this by itself and records it; the result is in
+[`docs/demo/`](docs/demo/README.md):
+
+![The counter on the framebuffer, a kill, and the counter going on](docs/demo/demo.gif)
+
 | QEMU flag | Why |
 |---|---|
 | `-accel tcg -smp 1 -icount shift=0,sleep=off,align=off` | The virtual clock is the instruction count, so the checkpoint trigger counts instructions |
@@ -158,11 +163,24 @@ interval (default 10,000,000 instructions).
 | What is assumed, not proved | `crates/tardis-slot/src/axioms.rs` |
 | The counter resumes at or after the last acknowledged commit, resets only when nothing was committed, survives damage to one slot, reports damage to both | QEMU tests: `crates/tardis-harness/tests/qemu`, scenarios in `tests/scenarios` |
 | Nothing but a commit writes the checkpoint disk, and a commit writes only its target slot | `writes::only_commits_write_the_image` in the same tests, from QEMU's log of every write request to the image |
+| The screen shows the epoch and the counter of the last acknowledged commit, also after a kill and a reboot | `display::the_screen_follows_the_counter_across_a_kill` in the same tests, read back from a screendump with the kernel's font |
 | Two runs give byte-identical slots; so does a run with a reboot in the middle | `determinism::*` in the same tests, and `tests/golden/slots-epoch-4.txt` |
 | The trigger interrupts after exactly N instructions of the task | Measured: `crates/tardis-kernel/README.md`, "Timer determinism" and "The trigger and the commit" |
 
 ## Status
 
-See the definition of done in [`docs/milestone-0.md`](docs/milestone-0.md). Not done or
-not shown yet: the determinism test on a second host, the 1,000-schedule kill run, the
-one-hour fuzz run, a recorded demo, and a first run of the CI workflow.
+Milestone 0 is done: every box of the definition of done in
+[`docs/milestone-0.md`](docs/milestone-0.md) is ticked, each with a pointer to its
+evidence. CI last ran on GitHub at commit `3a35d7c`, green; the commits after it have
+run every gate in the development container only.
+
+| Evidence | Where |
+|---|---|
+| The recorded demo: the counter on the framebuffer, a kill, the counter going on | [`docs/demo/`](docs/demo/README.md) |
+| 1,000 kill schedules without a failure | `docs/evidence/kill-schedules-1000.log` |
+| One hour of each decoder fuzz target without a finding | [`docs/evidence/fuzz-one-hour.md`](docs/evidence/fuzz-one-hour.md) |
+| The determinism test on two hosts | [`docs/evidence/determinism-two-hosts.md`](docs/evidence/determinism-two-hosts.md) |
+| Coverage of the host crates, the encode benchmark | [`docs/evidence/coverage.md`](docs/evidence/coverage.md) |
+
+What it does not show is in the ADR, sections "Trusted, and not covered by a proof or a
+test" and "Not verified": real hardware, a host crash, and a second QEMU version.

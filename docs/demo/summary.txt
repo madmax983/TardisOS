@@ -1,0 +1,7 @@
+boot 1: NO VALID CHECKPOINT; 42 commits read; last acknowledged: COMMIT 42 399
+boot 1: SIGKILL sent 1825 ms after QEMU started
+boot 1: 12 pictures; the last readable one shows EPOCH 38 COUNTER 361
+boot 2: RESUME 42 399
+boot 2: SIGKILL sent 2027 ms after QEMU started
+boot 2: 15 pictures; the first readable one shows EPOCH 42 COUNTER 399, the last EPOCH 91 COUNTER 866
+pictures that could not be read (taken while the kernel was drawing, 5 times in a row): 0

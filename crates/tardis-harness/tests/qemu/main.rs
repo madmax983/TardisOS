@@ -279,7 +279,11 @@ mod determinism {
 }
 
 mod display {
-    use tardis_harness::{BootRequest, EventKind, KillPlan, Screendump};
+    use anyhow::{bail, ensure, Context};
+    use tardis_harness::{
+        check_status, reported_states, BootRequest, EventKind, KillPlan, Picture, Screendump,
+        SerialEvent,
+    };
 
     use super::*;
 
@@ -307,6 +311,116 @@ mod display {
                 boot.summary()
             );
             Ok(())
+        };
+        pass(result.await);
+    }
+
+    /// One attempt of the test below. `Ok(Err(why))` is an attempt that proves nothing
+    /// because of when its pictures were taken; `Err` is a failure.
+    async fn one_attempt(rig: &Rig, dir: &Path, name: &str) -> anyhow::Result<Result<(), String>> {
+        let session = rig.blank(dir, &format!("{name}.img"))?;
+        let shot = |kind, tag: &str| Screendump {
+            kind,
+            nth: NonZeroU32::MIN,
+            file: dir.join(format!("{name}-{tag}.ppm")),
+            socket: dir.join(format!("{name}-{tag}.sock")),
+        };
+        let second_commit =
+            KillPlan::at_event(EventKind::Commit, NonZeroU32::MIN.saturating_add(1));
+
+        // The first boot, on a blank disk: a picture at the boot report, the plug pulled
+        // at the second commit.
+        let before = shot(EventKind::BootReport, "before");
+        let first = session
+            .boot(&BootRequest::kill(second_commit).with_screendump(before.clone()))
+            .await?;
+        let committed = reported_states(&first);
+        ensure!(
+            first.boot_report() == Some(&SerialEvent::NoValidCheckpoint) && committed.len() >= 3,
+            "expected a fresh start and two commits: {}",
+            first.summary()
+        );
+        let durable = committed[committed.len() - 1];
+
+        // The second boot, on the same disk: a picture at its first commit.
+        let after = shot(EventKind::Commit, "after");
+        let second = session
+            .boot(&BootRequest::kill(second_commit).with_screendump(after.clone()))
+            .await?;
+        let resumed = *reported_states(&second)
+            .first()
+            .with_context(|| format!("no boot report: {}", second.summary()))?;
+        ensure!(
+            matches!(second.boot_report(), Some(SerialEvent::Resume { .. }))
+                && resumed.epoch >= durable.epoch
+                && resumed.counter >= durable.counter
+                && resumed.counter.0 > 0,
+            "expected a RESUME at or after COMMIT {} {}: {}",
+            durable.epoch,
+            durable.counter,
+            second.summary()
+        );
+
+        // A picture taken while the kernel draws shows no state of the boot.
+        let mut shown = Vec::new();
+        for (shot, boot) in [(&before, &first), (&after, &second)] {
+            let status = match Picture::read(&shot.file)?.status() {
+                Ok(status) => status,
+                Err(error) => return Ok(Err(format!("{error:#}"))),
+            };
+            if let Err(error) = check_status(status, boot) {
+                return Ok(Err(format!("{error:#}")));
+            }
+            shown.push(status);
+        }
+        let (old, new) = (shown[0], shown[1]);
+        // Every state of the second boot is the resumed one or a later one, so this
+        // holds for whatever state the second picture caught.
+        ensure!(
+            new.counter >= durable.counter && new.epoch >= durable.epoch && new.counter.0 > 0,
+            "after the kill the screen shows epoch {} counter {}, before COMMIT {} {}",
+            new.epoch,
+            new.counter,
+            durable.epoch,
+            durable.counter
+        );
+        if new.counter <= old.counter || new.epoch <= old.epoch {
+            return Ok(Err(format!(
+                "both pictures show epoch {} counter {}: the first one was taken late",
+                old.epoch, old.counter
+            )));
+        }
+        Ok(Ok(()))
+    }
+
+    /// Definition of done, "the counter is visible on the framebuffer and survives a
+    /// pulled plug": the screen is read back with the kernel's own font
+    /// (`tardis_harness::screen`). Every picture must show an epoch and a counter that
+    /// the serial line reported together in the same boot. A picture from a boot after
+    /// a kill must show a counter at or after the last acknowledged commit, never zero,
+    /// and a later state than a picture from the boot before the kill.
+    ///
+    /// The model machine has no display, so this is not a scenario of
+    /// `tests/scenarios`; the judgement is the pure `check_status`, with its own unit
+    /// tests. A picture can catch the kernel between two rows of an update or after
+    /// more commits than expected; such an attempt is repeated, a wrong picture never.
+    #[tokio::test]
+    async fn the_screen_follows_the_counter_across_a_kill() {
+        const ATTEMPTS: usize = 8;
+        let (rig, dir) = (rig(), scratch());
+        let result = async {
+            let mut reasons = Vec::new();
+            for attempt in 0..ATTEMPTS {
+                let name = format!("follow-{attempt}");
+                match one_attempt(&rig, dir.path(), &name).await? {
+                    Ok(()) => return Ok(()),
+                    Err(reason) => reasons.push(reason),
+                }
+            }
+            bail!(
+                "no attempt of {ATTEMPTS} gave two pictures of settled, different states: {}",
+                reasons.join(" || ")
+            )
         };
         pass(result.await);
     }

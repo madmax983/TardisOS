@@ -504,12 +504,12 @@ Beyond the assumptions in `crates/tardis-slot/src/axioms.rs`:
 
 - Durability across a host crash or host power loss. Only a QEMU process kill was tested,
   which is what the harness does.
-- Determinism across two hosts. The design doc requires that test; the facts above only
-  explain why it should pass.
-- The CI workflow has never run. It was written in a container without access to GitHub.
-  Its step that builds Verus from source at the pinned commit is the one most likely to
-  need a fix on the first run. Every command it runs was run by hand in that container.
-  Its first run is also the second host of the determinism test, through
-  `determinism::golden`.
-- The decoder fuzz targets have run for seconds at a time, not for the hour the
-  definition of done asks for.
+- Determinism on a host with another QEMU version or another CPU vendor. The two hosts
+  of `docs/evidence/determinism-two-hosts.md` both run QEMU 8.2.2 from the same Ubuntu
+  package.
+- Real hardware: the trigger, the firmware and the device are QEMU's.
+
+Checked since this record was first written, with the evidence in `docs/evidence/`:
+determinism on two hosts through `determinism::golden` (`determinism-two-hosts.md`), the
+CI workflow (green on GitHub, same file), and one hour of each decoder fuzz target
+without a finding (`fuzz-one-hour.md`).

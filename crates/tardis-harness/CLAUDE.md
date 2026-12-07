@@ -49,6 +49,12 @@ the map from RED table rows to tests.
 - A write that puts back the bytes it found is invisible in the image. The write log
   (`BootRequest::with_write_log`, QEMU's `blklogwrites`) shows it. It cannot be combined
   with a `DiskFault`.
+- A screendump can catch the kernel between the two rows of a screen update or in the
+  middle of a glyph. `Picture::status` or `check_status` refuses such a picture; take
+  another one, as `display::the_screen_follows_the_counter_across_a_kill` and the demo
+  recorder do. The screen changes only at the boot report and after a `COMMIT`.
+- `src/screen.rs` compiles the kernel's `font.rs` by path and repeats the layout
+  constants of the kernel's `framebuffer.rs`. Change the layout in both.
 - QEMU option lists split at commas; a comma in a path is doubled (`escape_commas`).
 - Changing `random_plan` changes which schedule a seed names. A log written before the
   change then records other schedules under the same seeds; start a new log.

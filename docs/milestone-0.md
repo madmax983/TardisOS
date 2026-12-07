@@ -334,16 +334,14 @@ The tool behavior in this table is from memory and was not checked against curre
 
 Milestone 0 is done when every box below is ticked, with no TODO, FIXME or stub left in the three crates.
 
-- [ ] The seven open decisions are recorded in an ADR under `docs/adr/`
-- [ ] The Verus slot model verifies, with lemmas 1 to 7 proved and no `assume`
-- [ ] The three trusted assumptions are written as explicit axioms in one file
-- [ ] Every test in the RED table exists and passes
+- [x] The seven open decisions are recorded in an ADR under `docs/adr/` (`docs/adr/0001-milestone-0-decisions.md`, sections 1 to 7 and the table "Decisions at a glance")
+- [x] The Verus slot model verifies, with lemmas 1 to 7 proved and no `assume` (`scripts/verify.sh`, the full run: 168 items, 0 errors, and vstd 2,104; its guard finds no `assume` or `admit` in `crates/tardis-slot/src`. Lemmas 1 to 5 are in `proofs.rs`, 6 in `codec.rs`, 7 in `refine.rs`)
+- [x] The three trusted assumptions are written as explicit axioms in one file (`crates/tardis-slot/src/axioms.rs`: two `axiom fn`, and the flush assumption as the contract `after_flush`; the guard of `scripts/verify.sh` refuses a trusted item in any other file)
+- [x] Every test in the RED table exists and passes (`cargo test` and `cargo test -p tardis-kernel --lib` with the kernel under QEMU: 293 tests, 0 failed; the map from rows to tests is in `crates/tardis-harness/README.md` and `crates/tardis-slot/README.md`. The row "Decoder fuzz" is the box on the fuzz targets below)
 - [x] The kill-anywhere property has run at least 1,000 kill schedules without a failure (`docs/evidence/kill-schedules-1000.log`: 1,000 schedules with distinct seeds, no failure; 1,986 kills, 328 inside a commit before its commit point, 65 after it and before the acknowledgement)
-- [ ] The determinism test passes on two separate hosts
-- [ ] The decoder fuzz target has run for an hour with no findings
-- [ ] Host crates meet the coverage floor, and CI is green end to end
-- [ ] The iai-callgrind baseline for checkpoint encode is committed
-- [ ] The counter is visible on the framebuffer and survives a pulled plug in a recorded demo
-- [ ] `CLAUDE.md` and public API doc comments are written for all three crates
-
-Milestone 1 picks up the path-to-cell namespace and the retention question: whether old epochs are kept as deltas so a path can be opened as of a past moment.
+- [x] The determinism test passes on two separate hosts (`docs/evidence/determinism-two-hosts.md`: the development container and GitHub's `ubuntu-24.04` runner, CI run 47740724469 at commit `3a35d7c`; both run QEMU 8.2.2)
+- [x] The decoder fuzz target has run for an hour with no findings (`docs/evidence/fuzz-one-hour.md`: `decode_slot` 416,223,780 runs and `decode_slot_rehashed` 116,914,984 runs in 3,701 s each, no artifact)
+- [x] Host crates meet the coverage floor, and CI is green end to end (`docs/evidence/coverage.md`: `tardis-slot` 98.96% and `tardis-harness` 99.17% of lines; CI run 47740724469 at commit `3a35d7c`, the last commit on GitHub when the box was ticked)
+- [x] The iai-callgrind baseline for checkpoint encode is committed (`crates/tardis-slot/benches/encode.baseline.txt`; `cargo bench -p tardis-slot --bench encode` gives the same instruction counts, `docs/evidence/coverage.md`)
+- [x] The counter is visible on the framebuffer and survives a pulled plug in a recorded demo (`docs/demo/`: `demo.gif`, four frames, both serial transcripts; killed after `COMMIT 42 399`, the next boot prints `RESUME 42 399` and shows `COUNTER: 399`. As a test: `display::the_screen_follows_the_counter_across_a_kill`)
+- [x] `CLAUDE.md` and public API doc comments are written for all three crates (`CLAUDE.md` at the root and in each crate; `missing_docs` is a workspace lint and clippy runs with `-D warnings`; `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` passes for each crate)

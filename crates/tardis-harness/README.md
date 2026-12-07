@@ -70,6 +70,7 @@ of the transcript.
 | `src/qemu.rs` | `QemuConfig` (the fixed command line), `DiskFault` (`blkdebug`), `Machine` |
 | `src/writelog.rs` | `read_write_log`, `LoggedRequest`: every write and flush request that reached the image (`blklogwrites`); `WriteLogWriter` for the model machine |
 | `src/qmp.rs` | `QmpClient`: screendumps |
+| `src/screen.rs` | `Picture`, `ScreenStatus`: the kernel's text read back from a screendump with the kernel's font; `check_status` |
 | `src/kill.rs` | `KillPlan` (timed, on a serial event, on a change of the image), `KillTracker`, seeded `KillSchedule` |
 | `src/image.rs` | `DiskImage`, `DiskReport`, `Region`, `Damage`, `FileDevice` |
 | `src/session.rs` | `BootSession`, `BootRequest`, `BootTranscript`, `KillLanding` |
@@ -80,6 +81,7 @@ of the transcript.
 | `tests/scenarios/` | The RED table rows, written against a `Rig` |
 | `tests/model/` | The scenarios and the session against the model machine |
 | `tests/qemu/` | The scenarios against the kernel under QEMU |
+| `examples/record_demo.rs` | The recorder behind `scripts/record-demo.sh` and `docs/demo/` |
 | `tests/golden/` | Digests of the slots at epoch 4, for determinism across hosts |
 
 ## The RED table rows
@@ -104,7 +106,13 @@ of the transcript.
 | Determinism | `determinism::two_runs_are_identical`, `a_reboot_changes_no_bytes`, `a_recommit_reproduces_the_bytes`, `golden` |
 
 `display::a_screendump_shows_the_framebuffer` is not a row: it checks that the harness can
-take a picture through QMP.
+take a picture through QMP. `display::the_screen_follows_the_counter_across_a_kill` is
+not a row either; it is the test behind the recorded demo of the definition of done. It
+reads the epoch and the counter off screendumps (`src/screen.rs`) and requires each to be
+a state the serial line reported in the same boot, and the picture after a kill and a
+reboot to show a counter at or after the last acknowledged commit. Both run only under
+QEMU: the model machine has no display. The judgement, `check_status`, is pure and has
+unit tests with wrong screens.
 
 Every scenario also runs in `tests/model` against the model machine, and each defect a
 scenario was written for is shown there by a model machine that has it

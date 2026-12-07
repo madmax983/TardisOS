@@ -15,6 +15,7 @@
 //! | [`serial`] | The serial contract: [`SerialEvent`], [`parse_line`], [`LineSplitter`] |
 //! | [`qemu`] | The fixed QEMU command line ([`QemuConfig`]) and the running [`Machine`] |
 //! | [`qmp`] | A QMP client for screendumps |
+//! | [`screen`] | Reading the kernel's text back from a screendump: [`Picture`], [`ScreenStatus`] |
 //! | [`kill`] | When to kill: [`KillPlan`], [`KillTracker`], seeded [`KillSchedule`]s |
 //! | [`image`] | Disk images: [`DiskImage`], slot inspection, [`Region`]s and [`Damage`] |
 //! | [`session`] | [`BootSession`]: boot, observe, kill or halt; returns [`BootTranscript`]s |
@@ -56,6 +57,7 @@ pub mod kill;
 pub mod model;
 pub mod qemu;
 pub mod qmp;
+pub mod screen;
 pub mod serial;
 pub mod session;
 pub mod writelog;
@@ -72,6 +74,7 @@ pub use image::{
 pub use kill::{KillPlan, KillSchedule, KillTracker, ScheduleShape, Seed, SeededRng, DISK_POLL};
 pub use qemu::{default_iso_path, default_qemu_program, DiskFault, Machine, QemuConfig};
 pub use qmp::QmpClient;
+pub use screen::{check_status, reported_states, Picture, ScreenStatus, TextRow};
 pub use serial::{parse_line, Counter, EventKind, LineSplitter, SerialEvent};
 pub use session::{
     classify_landing, BootEnd, BootRequest, BootSession, BootTranscript, KillLanding, Screendump,

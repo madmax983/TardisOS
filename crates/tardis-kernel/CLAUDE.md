@@ -81,6 +81,11 @@ measurement and the surprises.
   at the result.
 - Without the `halt_after_epoch` knob the machine runs until it is killed. QMP stays
   responsive, so a screendump works at any time.
+- The harness reads the screen back (`crates/tardis-harness/src/screen.rs`). It compiles
+  `src/font.rs` by path, so that file must stay free of imports from this crate, and it
+  repeats the layout constants of `src/framebuffer.rs` and the rows of the title, the
+  epoch and the counter. Change them there too, or
+  `display::the_screen_follows_the_counter_across_a_kill` fails.
 - QEMU's `blkdebug` makes device requests fail:
   `-drive file=blkdebug:<conf>:<img>,format=raw,if=none,id=disk0,cache=writethrough`
   with an `[inject-error]` section. The harness has `DiskFault::FlushFails`. The same

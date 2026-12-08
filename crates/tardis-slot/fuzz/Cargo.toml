@@ -1,0 +1,59 @@
+# cargo-fuzz targets for tardis-slot. Not a member of the workspace: libFuzzer needs a
+# nightly toolchain and sanitizer flags, so this crate is built only by
+#
+#   cd crates/tardis-slot && cargo +nightly fuzz run decode_slot
+[package]
+name = "tardis-slot-fuzz"
+description = "Fuzz targets for the tardis-slot decoder."
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.12"
+tardis-slot = { path = ".." }
+# The harness recomputes hashes itself, with the same portable back end as the crate.
+blake3 = { version = "1.8.9", default-features = false, features = [
+    "pure",
+    "no_sse2",
+    "no_sse41",
+    "no_avx2",
+    "no_avx512",
+] }
+
+# Keeps this crate out of the workspace at the repository root.
+[workspace]
+
+# The same lints as the workspace (see the root Cargo.toml). This crate is not a member,
+# so it cannot inherit them and the root `cargo fmt` and `cargo clippy` do not see it:
+#
+#   cargo fmt --check && cargo +nightly clippy --all-targets -- -D warnings
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+# Set by cargo-fuzz when it builds the targets.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+
+[[bin]]
+name = "decode_slot"
+path = "fuzz_targets/decode_slot.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_slot_rehashed"
+path = "fuzz_targets/decode_slot_rehashed.rs"
+test = false
+doc = false
+bench = false

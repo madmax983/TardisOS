@@ -1,0 +1,33 @@
+[package]
+name = "tardis-harness"
+description = "Host-side test harness for TardisOS: QEMU launcher, kill scheduler, serial parser and image corrupter."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tardis-slot = { workspace = true }
+anyhow = { workspace = true }
+blake3 = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "time"] }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+
+# The model machine: a host program that takes the QEMU command line of the harness and
+# behaves like the kernel. `tests/model` runs the harness and every QEMU scenario against
+# it, so the harness is tested without QEMU and without a kernel.
+[[bin]]
+name = "tardis-model-machine"
+path = "src/bin/tardis-model-machine.rs"
+test = false
+
+[lints]
+workspace = true

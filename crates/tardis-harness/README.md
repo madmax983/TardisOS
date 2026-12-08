@@ -1,0 +1,202 @@
+# tardis-harness
+
+The host-side test harness of TardisOS: it boots the kernel under QEMU, reads its serial
+output, kills the machine at chosen moments and damages disk images on purpose. Its tests
+are the observable half of the Milestone 0 boundary ([design](../../docs/milestone-0.md),
+[decisions](../../docs/adr/0001-milestone-0-decisions.md)).
+
+## Commands
+
+```sh
+# Without QEMU: unit tests, and every QEMU scenario against the model machine.
+cargo test -p tardis-harness --lib --test model
+cargo llvm-cov -p tardis-harness --lib --bins --test model --fail-under-lines 85
+
+# With QEMU: the RED table rows, against the kernel.
+scripts/build-kernel.sh
+cargo test -p tardis-harness --test qemu
+
+cargo clippy -p tardis-harness --all-targets -- -D warnings
+```
+
+`cargo test -p tardis-harness` runs both. The QEMU tests fail with
+`kernel ISO not found at ...` until the ISO is built.
+
+## The serial contract
+
+COM1 is the test oracle. One event per line, ended by a line feed, numbers in decimal
+without sign or leading zeros:
+
+| Line | Meaning |
+|---|---|
+| `TICK <counter>` | The task counted |
+| `COMMIT <epoch> <counter>` | Printed only after the last flush of the commit returned |
+| `RESUME <epoch> <counter>` or `NO VALID CHECKPOINT` | Exactly one of them at boot, before any `TICK` |
+| `HALT <epoch>` | Clean stop after the first acknowledged commit whose epoch is the one in `opt/tardis/halt_after_epoch` or later; `<epoch>` is the epoch acknowledged |
+| `# <text>` | Diagnostics; the checkers read the three kinds below and ignore the rest |
+
+What the tests require beyond those shapes:
+
+- After `NO VALID CHECKPOINT` and before the first `TICK`, a `# ` line contains the word
+  `blank` when every sector of the device is zero, and the word `damaged` otherwise (any
+  letter case), never both and never neither. Zero header sectors over data are damage:
+  that is what wiped headers leave, and also a first commit cut before its commit point.
+- A commit that is not acknowledged is reported with a line that starts with
+  `# COMMIT FAILED`. Such a commit never gets a `COMMIT`, before or after that line.
+- A line that starts with `# PANIC` is a violation in any boot.
+- The machine leaves by itself only after `HALT`. Any other exit is a violation, also
+  when the boot printed no report.
+- A `RESUME` counter is at most the last `TICK` printed before. So the task must finish
+  printing `TICK c`, line feed included, before `c` can be part of a checkpoint.
+- A line is never interleaved with another: a `COMMIT` printed in the middle of a `TICK`
+  line makes two garbage lines, which `check_boot_shape` reports.
+- The first `TICK` after `NO VALID CHECKPOINT` carries 0 or 1. `TICK` and `COMMIT`
+  counters never go back within a boot; `COMMIT` epochs count up by one from the epoch of
+  the boot report. Only the first `COMMIT` after a `# COMMIT FAILED` line may skip
+  epochs: the failed commit may have left its checkpoint on the device. It may skip at
+  most one epoch for each such line since the last `COMMIT` or the boot report.
+- A boot whose device was given no `DiskFault` prints no `# COMMIT FAILED` line
+  (`check_no_failed_commits`; not part of `check_all`, which also judges boots with a
+  fault). The kill schedules and every scenario boot without a fault require it.
+- After `HALT` the kernel leaves through `isa-debug-exit` (I/O port 0xf4), so the exit
+  code of QEMU is odd.
+- A reboot is invisible in the slot bytes: resumed by recovery, the task takes the same
+  steps to the next commit as it does when resumed after a commit.
+
+A line cut by a kill has no line feed. It is never parsed and is returned as the `tail`
+of the transcript.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `src/serial.rs` | `SerialEvent`, `parse_line`, `LineSplitter` |
+| `src/qemu.rs` | `QemuConfig` (the fixed command line), `DiskFault` (`blkdebug`), `Machine` |
+| `src/writelog.rs` | `read_write_log`, `LoggedRequest`: every write and flush request that reached the image (`blklogwrites`); `WriteLogWriter` for the model machine |
+| `src/qmp.rs` | `QmpClient`: screendumps |
+| `src/screen.rs` | `Picture`, `ScreenStatus`: the kernel's text read back from a screendump with the kernel's font; `check_status` |
+| `src/kill.rs` | `KillPlan` (timed, on a serial event, on a change of the image), `KillTracker`, seeded `KillSchedule` |
+| `src/image.rs` | `DiskImage`, `DiskReport`, `Region`, `Damage`, `FileDevice` |
+| `src/session.rs` | `BootSession`, `BootRequest`, `BootTranscript`, `KillLanding` |
+| `src/check.rs` | The properties as pure functions; `CHECK_UPPER_BOUND` |
+| `src/campaign.rs` | `ScheduleLog`: the resumable log of a long kill run |
+| `src/model.rs`, `src/bin/` | The model machine, a stand-in for QEMU and kernel |
+| `slot-sectors.txt` | Sectors per slot: read by the harness and `scripts/make-disk.sh` |
+| `tests/scenarios/` | The RED table rows, written against a `Rig` |
+| `tests/model/` | The scenarios and the session against the model machine |
+| `tests/qemu/` | The scenarios against the kernel under QEMU |
+| `examples/record_demo.rs` | The recorder behind `scripts/record-demo.sh` and `docs/demo/` |
+| `tests/golden/` | Digests of the slots at epoch 4, for determinism across hosts |
+
+## The RED table rows
+
+| Row | Test in `tests/qemu`, unless another place is named |
+|---|---|
+| Clean reboot | `clean_reboot` |
+| Kill before first commit | `kill::before_first_commit` |
+| Kill anywhere | `kill::anywhere` |
+| Epochs never regress | `kill::epochs_never_regress` |
+| Torn target slot | `fault::torn_target_slot` |
+| Damaged latest slot | `fault::damaged_latest_slot` |
+| Both slots damaged | `fault::both_slots_damaged` |
+| Failed commit | `fault::a_failed_commit_is_not_acknowledged` |
+| One failed flush | `fault::commits_resume_after_one_failed_flush` |
+| Halt epoch skipped | `fault::the_halt_knob_survives_a_skipped_epoch` |
+| Writes outside a commit | `writes::only_commits_write_the_image` |
+| Headers wiped, first commit cut | `fault::both_slots_damaged` (the `both-headers-zero` case), `kill::inside_first_commit` |
+| A boot that dies | `kill::anywhere` judges it; shown by `tests/model`, `a_machine_that_dies_at_boot_fails_the_kill_schedules` |
+| Unexplained fresh start | `kill::anywhere`, and every scenario that calls the checkers |
+| Kills meet commits | `kill::anywhere` (from 50 schedules on), `kill::inside_first_commit` |
+| Determinism | `determinism::two_runs_are_identical` |
+| Determinism across a reboot | `determinism::a_reboot_changes_no_bytes` |
+| Determinism of a re-commit | `determinism::a_recommit_reproduces_the_bytes` |
+| Golden digests | `determinism::golden` |
+| Spurious failed commit | `kill::anywhere` and every scenario without a device fault judge it; shown by `tests/model`, `a_machine_that_fails_spuriously_and_jumps_fails_the_kill_schedules`, and by `check::tests::a_commit_may_skip_epochs_only_after_a_failed_commit` and `a_failed_commit_is_a_violation_where_no_fault_was_injected` in `src/check.rs` |
+
+The rows that are host tests of the slot crate (Slot codec model test, Abandoned header
+reassembled, Multi-crash enumeration, Retry without a reboot, Geometry that does not
+fit, Decoder fuzz) are mapped in `crates/tardis-slot/README.md`.
+
+`display::a_screendump_shows_the_framebuffer` is not a row: it checks that the harness can
+take a picture through QMP. `display::the_screen_follows_the_counter_across_a_kill` is
+not a row either; it is the test behind the recorded demo of the definition of done. It
+reads the epoch and the counter off screendumps (`src/screen.rs`) and requires each to be
+a state the serial line reported in the same boot, and the picture after a kill and a
+reboot to show a counter at or after the last acknowledged commit. Both run only under
+QEMU: the model machine has no display. The judgement, `check_status`, is pure and has
+unit tests with wrong screens.
+
+Every scenario also runs in `tests/model` against the model machine, and each defect a
+scenario was written for is shown there by a model machine that has it
+(`TARDIS_MODEL_FAULT`): `retry-same-epoch`, `ack-failed-commit`, `die-on-resume`,
+`unexplained-fresh-start`, `forget-checkpoint`, `early-ack`, `halt-at-exact-epoch`,
+`boot-writes-sector-0`, `spurious-commit-failure`.
+
+`kill::anywhere` and `kill::epochs_never_regress` judge the same schedules, which are run
+once. The module documentation of `tests/qemu/main.rs` lists the environment variables
+and the command for the 1,000-schedule run.
+
+## Where the kills land
+
+A kill timed from a serial line seldom meets a write: the kernel prints while the task
+is stopped and writes the image only during a commit, a few milliseconds every interval.
+So three kills in ten of a random schedule are `KillPlan::AfterDiskChange`: they wait
+for the boot report or a `COMMIT`, then for the image to be seen to change (the session
+compares it with its last look every 250 µs), and fire then or a short random delay
+later.
+
+After every kill of a schedule the image is classified (`KillLanding`): between commits,
+inside a commit before its commit point (a slot the boot wrote is not valid), or after
+the commit point and unacknowledged (the image holds a later epoch than the boot
+printed). Each log line has `kills-in-commit=<n>/<kills>`, the run prints the totals,
+and a run of 50 schedules or more fails if no kill landed inside a commit.
+
+```sh
+grep -o 'kills-in-commit=[0-9]*' kill-schedules.log | cut -d= -f2 | paste -sd+ | bc
+```
+
+## Disk faults
+
+`DiskFault` makes QEMU's `blkdebug` driver fail requests of the checkpoint device for
+one boot: `FlushFails` fails every flush that reaches the image, `FlushFailsOnce(n)`
+only the n-th of the boot, counted with `blkdebug` states. A commit asks for three
+flushes; QEMU answers the first itself, because nothing was written since the last
+flush, so on a healthy device two reach the image and `FlushFailsOnce(2)` fails the
+final flush of the first commit, when the header is already on the device. The model
+machine reads the same configuration file and fails the same flushes.
+
+## The write log
+
+`BootRequest::with_write_log(file)` puts QEMU's `blklogwrites` driver over the image for
+one boot. It records every write and flush request of the block layer, whichever
+device model or guest code issued it, in the `dm-log-writes` format, which
+`read_write_log` reads. This is the oracle for writes that change no byte: a kill and a
+comparison of the image cannot show a sector that was written back unchanged.
+
+`writes::only_commits_write_the_image` uses it twice. A boot killed at its boot report,
+whose image is byte-identical afterwards, must have logged no write. And a boot through
+one commit must have logged writes, all of them inside the target slot. Limine's BIOS
+stage writes sector 0 of every BIOS disk; the command line keeps the checkpoint disk
+out of the BIOS disk list (`-boot strict=on`, a boot index on the CD-ROM only), and
+this test fails if that is undone. The model machine writes the same log, and its fault
+`boot-writes-sector-0` shows that the scenario notices such a write.
+
+## The golden digests
+
+`tests/golden/slots-epoch-4.txt` holds the BLAKE3 digests of the two slots after a run
+from a blank image to `HALT 4`, for the default checkpoint interval. `determinism::golden`
+fails when the file is absent or differs. Write it on one host and let another check it:
+
+```sh
+TARDIS_BLESS_GOLDEN=1 cargo test -p tardis-harness --test qemu determinism::golden
+```
+
+Write it again after an intended change to the kernel, to the default N or to
+`slot-sectors.txt`. With `TARDIS_N` set in the environment of the test, the comparison is
+skipped with a note.
+
+## The upper bound
+
+`check_resume_bounds` also requires a `RESUME` counter to be at most the last `TICK` seen.
+That assumes no serial output is lost when QEMU is killed. If it proves flaky, the design
+allows dropping it: set `CHECK_UPPER_BOUND` in `src/check.rs` to `false`.

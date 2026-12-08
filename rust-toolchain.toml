@@ -1,0 +1,9 @@
+# Toolchain for ordinary builds, tests, clippy and rustfmt.
+#
+# Verification does not use this file: `cargo verus` selects the toolchain its `verus`
+# binary was built with (1.100.1). Fuzzing overrides it with `cargo +nightly fuzz`.
+[toolchain]
+channel = "1.97.0"
+profile = "minimal"
+components = ["rustfmt", "clippy", "llvm-tools"]
+targets = ["x86_64-unknown-none"]

@@ -1,0 +1,28 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Finished `release` profile [optimized + partial debuginfo] target(s) in 0.08s
+    Blocking waiting for file lock on package cache
+    Finished `release` profile [optimized + partial debuginfo] target(s) in 0.02s
+     Running `/workspace/target/x86_64-unknown-linux-gnu/release/decode_slot -artifact_prefix=/home/user/TardisOS/crates/tardis-slot/fuzz/artifacts/decode_slot/ -max_total_time=3700 /home/user/TardisOS/crates/tardis-slot/fuzz/corpus/decode_slot`
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 3613565795
+INFO: Loaded 1 modules   (2395 inline 8-bit counters): 2395 [0x55dc4b9b4070, 0x55dc4b9b49cb), 
+INFO: Loaded 1 PC tables (2395 PCs): 2395 [0x55dc4b9b49d0,0x55dc4b9bdf80), 
+INFO:       55 files found in /home/user/TardisOS/crates/tardis-slot/fuzz/corpus/decode_slot
+INFO: -max_len is not provided; libFuzzer will not generate inputs larger than 4096 bytes
+INFO: seed corpus: files: 55 min: 1b max: 512b total: 27649b rss: 33Mb
+#56	INITED cov: 214 ft: 244 corp: 52/25Kb exec/s: 0 rss: 37Mb
+#131072	pulse  cov: 214 ft: 244 corp: 52/25Kb lim: 1815 exec/s: 65536 rss: 144Mb
+#262144	pulse  cov: 214 ft: 244 corp: 52/25Kb lim: 3111 exec/s: 87381 rss: 254Mb
+#524288	pulse  cov: 214 ft: 244 corp: 52/25Kb lim: 4096 exec/s: 87381 rss: 425Mb
+#1048576	pulse  cov: 214 ft: 244 corp: 52/25Kb lim: 4096 exec/s: 95325 rss: 431Mb
+#2097152	pulse  cov: 214 ft: 244 corp: 52/25Kb lim: 4096 exec/s: 99864 rss: 431Mb
+#4194304	pulse  cov: 214 ft: 244 corp: 52/25Kb lim: 4096 exec/s: 113359 rss: 431Mb
+#8388608	pulse  cov: 214 ft: 244 corp: 52/25Kb lim: 4096 exec/s: 118149 rss: 431Mb
+#16777216	pulse  cov: 214 ft: 244 corp: 52/25Kb lim: 4096 exec/s: 117323 rss: 431Mb
+#33554432	pulse  cov: 214 ft: 244 corp: 52/25Kb lim: 4096 exec/s: 114130 rss: 431Mb
+#67108864	pulse  cov: 214 ft: 244 corp: 52/25Kb lim: 4096 exec/s: 117941 rss: 431Mb
+#134217728	pulse  cov: 214 ft: 244 corp: 52/25Kb lim: 4096 exec/s: 115010 rss: 431Mb
+#268435456	pulse  cov: 214 ft: 244 corp: 52/25Kb lim: 4096 exec/s: 115754 rss: 431Mb
+#423868821	DONE   cov: 214 ft: 244 corp: 52/25Kb lim: 4096 exec/s: 114528 rss: 431Mb
+Done 423868821 runs in 3701 second(s)

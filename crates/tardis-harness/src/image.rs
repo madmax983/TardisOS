@@ -1,0 +1,956 @@
+//! Disk images: creating, inspecting and damaging the two checkpoint slots.
+//!
+//! An image is a raw file of two slots, A then B, and nothing else. Its geometry is its
+//! length: the kernel sees the same file through virtio-blk and derives the same slot
+//! size from the capacity the device reports. The layout inside a slot comes from
+//! `tardis-slot`, so the harness finds headers and payloads with the code the kernel
+//! commits with, and never with offsets of its own.
+//!
+//! Damage is applied to the file while no machine runs. It stands for what the crash
+//! model does not cover: bytes that change outside any write.
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, ensure, Context, Result};
+use tardis_slot::codec::SECTOR_SIZE;
+use tardis_slot::image::decode_header_exec;
+use tardis_slot::{
+    decode_slot, recover_exec, BlockDevice, CheckpointImage, DecodeError, DevError, Epoch,
+    Geometry, Lba, SlotId,
+};
+
+use crate::kill::{Seed, SeededRng};
+
+/// Bytes in one sector, as a file offset.
+const SECTOR: u64 = SECTOR_SIZE as u64;
+
+/// Sectors in one slot of the images the harness and `scripts/make-disk.sh` create.
+///
+/// The number lives in `crates/tardis-harness/slot-sectors.txt`, which the script reads
+/// too. The kernel takes the slot size from the capacity of its block device.
+pub const DEFAULT_SLOT_SECTORS: u64 = parse_decimal(include_str!("../slot-sectors.txt"));
+
+/// The geometry of the images the harness and `scripts/make-disk.sh` create.
+pub const DEFAULT_GEOMETRY: Geometry = Geometry {
+    slot_sectors: DEFAULT_SLOT_SECTORS,
+};
+
+/// Parses the decimal number in `slot-sectors.txt` at compile time. Anything but digits
+/// and surrounding white space stops the build.
+const fn parse_decimal(text: &str) -> u64 {
+    let bytes = text.as_bytes();
+    let mut value: u64 = 0;
+    let mut digits = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if byte.is_ascii_digit() {
+            value = value * 10 + (byte - b'0') as u64;
+            digits += 1;
+        } else {
+            assert!(
+                byte.is_ascii_whitespace(),
+                "slot-sectors.txt must hold one decimal number"
+            );
+        }
+        i += 1;
+    }
+    assert!(
+        digits > 0 && value > 0,
+        "slot-sectors.txt must hold a positive number"
+    );
+    value
+}
+
+/// The geometry of an image file of `len` bytes.
+///
+/// # Errors
+///
+/// When the length is not two slots of whole sectors, or is zero.
+pub fn geometry_for_len(len: u64) -> Result<Geometry> {
+    ensure!(
+        len > 0 && len.is_multiple_of(2 * SECTOR),
+        "an image of {len} bytes is not two slots of whole 512-byte sectors"
+    );
+    Ok(Geometry {
+        slot_sectors: len / (2 * SECTOR),
+    })
+}
+
+/// Bytes in one slot.
+fn slot_len(geometry: Geometry) -> Result<u64> {
+    geometry
+        .slot_sectors
+        .checked_mul(SECTOR)
+        .filter(|len| *len > 0 && len.checked_mul(2).is_some())
+        .with_context(|| {
+            format!(
+                "{} sectors per slot cannot be addressed",
+                geometry.slot_sectors
+            )
+        })
+}
+
+/// The byte offsets of `slot` in an image of this geometry.
+///
+/// # Errors
+///
+/// When the geometry has no sectors or its offsets overflow.
+pub fn slot_range(geometry: Geometry, slot: SlotId) -> Result<Range<u64>> {
+    let len = slot_len(geometry)?;
+    Ok(match slot {
+        SlotId::A => 0..len,
+        SlotId::B => len..2 * len,
+    })
+}
+
+/// What one slot holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotState {
+    /// A complete checkpoint that recovery accepts.
+    Valid {
+        /// The epoch of the checkpoint.
+        epoch: Epoch,
+        /// The length of its payload in bytes.
+        payload_len: u64,
+    },
+    /// Nothing recovery accepts.
+    Invalid {
+        /// The first check of the decoder that failed.
+        reason: DecodeError,
+        /// Whether the header sector is all zeros, as on an image that was never
+        /// committed to and during a commit before its header write.
+        header_is_zero: bool,
+    },
+}
+
+impl SlotState {
+    /// The epoch of a valid slot.
+    #[must_use]
+    pub const fn epoch(&self) -> Option<Epoch> {
+        match self {
+            Self::Valid { epoch, .. } => Some(*epoch),
+            Self::Invalid { .. } => None,
+        }
+    }
+}
+
+/// What the two slots of an image hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskReport {
+    /// Slot A.
+    pub a: SlotState,
+    /// Slot B.
+    pub b: SlotState,
+}
+
+impl DiskReport {
+    /// The state of `slot`.
+    #[must_use]
+    pub const fn state(&self, slot: SlotId) -> SlotState {
+        match slot {
+            SlotId::A => self.a,
+            SlotId::B => self.b,
+        }
+    }
+
+    /// The slot recovery chooses: the valid one with the higher epoch, slot A on a tie.
+    #[must_use]
+    pub fn newer(&self) -> Option<SlotId> {
+        match (self.a.epoch(), self.b.epoch()) {
+            (Some(a), Some(b)) => Some(if a >= b { SlotId::A } else { SlotId::B }),
+            (Some(_), None) => Some(SlotId::A),
+            (None, Some(_)) => Some(SlotId::B),
+            (None, None) => None,
+        }
+    }
+
+    /// The slot the next commit writes: the one recovery does not choose, slot A when
+    /// neither is valid.
+    #[must_use]
+    pub fn older(&self) -> SlotId {
+        self.newer().map_or(SlotId::A, SlotId::other)
+    }
+
+    /// Whether both header sectors are all zeros, as on an image that was never
+    /// committed to. Headers wiped by damage and a first commit cut before its commit
+    /// point look the same; only an image whose every byte is zero is blank.
+    #[must_use]
+    pub const fn looks_blank(&self) -> bool {
+        matches!(
+            (self.a, self.b),
+            (
+                SlotState::Invalid {
+                    header_is_zero: true,
+                    ..
+                },
+                SlotState::Invalid {
+                    header_is_zero: true,
+                    ..
+                }
+            )
+        )
+    }
+}
+
+/// Decodes the bytes of one slot.
+#[must_use]
+pub fn inspect_slot(slot: &[u8]) -> SlotState {
+    match decode_slot(slot) {
+        Ok(image) => SlotState::Valid {
+            epoch: image.epoch,
+            payload_len: header_payload_len(slot).unwrap_or(0),
+        },
+        Err(reason) => SlotState::Invalid {
+            reason,
+            header_is_zero: slot.len() >= SECTOR_SIZE
+                && slot[..SECTOR_SIZE].iter().all(|b| *b == 0),
+        },
+    }
+}
+
+/// The payload length in a header sector that passes the header checks.
+fn header_payload_len(slot: &[u8]) -> Option<u64> {
+    let header = slot.get(..SECTOR_SIZE)?;
+    decode_header_exec(header).ok().map(|h| h.payload_len)
+}
+
+/// Decodes both slots of a whole image.
+///
+/// # Errors
+///
+/// When `bytes` is not an image of `geometry`.
+pub fn inspect_bytes(bytes: &[u8], geometry: Geometry) -> Result<DiskReport> {
+    let len = usize::try_from(slot_len(geometry)?).context("slot too large for this host")?;
+    ensure!(
+        bytes.len() == 2 * len,
+        "image is {} bytes, the geometry needs {}",
+        bytes.len(),
+        2 * len
+    );
+    Ok(DiskReport {
+        a: inspect_slot(&bytes[..len]),
+        b: inspect_slot(&bytes[len..]),
+    })
+}
+
+/// A part of a slot to damage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Region {
+    /// The header sector.
+    Header,
+    /// The payload bytes the header announces. The header must pass the header checks,
+    /// and the payload must not be empty.
+    Payload,
+    /// `count` sectors starting at sector `first` of the slot; sector 0 is the header.
+    Sectors {
+        /// The first sector, counted from the start of the slot.
+        first: u64,
+        /// How many sectors.
+        count: u64,
+    },
+    /// `len` bytes starting `offset` bytes into the slot.
+    Bytes {
+        /// The first byte, counted from the start of the slot.
+        offset: u64,
+        /// How many bytes.
+        len: u64,
+    },
+    /// Every byte of the slot.
+    Whole,
+}
+
+/// The byte range of `region` inside the slot whose bytes are `slot`.
+///
+/// # Errors
+///
+/// When the region is empty or reaches past the slot, and for [`Region::Payload`] when
+/// the header does not announce a payload.
+pub fn resolve_region(slot: &[u8], region: Region) -> Result<Range<usize>> {
+    let (start, len) = match region {
+        Region::Header => (0, SECTOR),
+        Region::Payload => {
+            let len = header_payload_len(slot).context(
+                "the header does not pass the header checks, so it announces no payload",
+            )?;
+            (SECTOR, len)
+        }
+        Region::Sectors { first, count } => (
+            first
+                .checked_mul(SECTOR)
+                .context("sector offset overflows")?,
+            count
+                .checked_mul(SECTOR)
+                .context("sector count overflows")?,
+        ),
+        Region::Bytes { offset, len } => (offset, len),
+        Region::Whole => (0, slot.len() as u64),
+    };
+    let end = start.checked_add(len).context("region end overflows")?;
+    ensure!(len > 0, "{region:?} is empty");
+    ensure!(
+        end <= slot.len() as u64,
+        "{region:?} reaches byte {end} of a slot of {} bytes",
+        slot.len()
+    );
+    Ok(usize::try_from(start)?..usize::try_from(end)?)
+}
+
+/// How bytes are damaged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Damage {
+    /// Invert every bit. Every byte changes.
+    Flip,
+    /// Overwrite with zeros. Bytes that were zero do not change.
+    Zero,
+    /// Overwrite with one value. Bytes that held it do not change.
+    Fill(u8),
+    /// Exclusive-or with non-zero pseudo-random bytes. Every byte changes.
+    Noise(Seed),
+}
+
+/// Damages `bytes` in place.
+pub fn apply_damage(bytes: &mut [u8], damage: Damage) {
+    match damage {
+        Damage::Flip => bytes.iter_mut().for_each(|b| *b = !*b),
+        Damage::Zero => bytes.fill(0),
+        Damage::Fill(value) => bytes.fill(value),
+        Damage::Noise(seed) => {
+            let mut rng = SeededRng::new(seed);
+            for byte in bytes {
+                // 1..=255, so the exclusive-or always changes the byte.
+                let mask = u8::try_from(1 + rng.up_to(254)).unwrap_or(u8::MAX);
+                *byte ^= mask;
+            }
+        }
+    }
+}
+
+/// BLAKE3 digests of the two slots of an image, in hexadecimal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotDigests {
+    /// The digest of every byte of slot A.
+    pub a: String,
+    /// The digest of every byte of slot B.
+    pub b: String,
+}
+
+/// A raw disk image file of two slots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskImage {
+    path: PathBuf,
+    geometry: Geometry,
+}
+
+impl DiskImage {
+    /// Creates an image of zeros, replacing any file at `path`.
+    ///
+    /// # Errors
+    ///
+    /// When the geometry cannot be addressed or the file cannot be written.
+    pub fn create_blank(path: impl Into<PathBuf>, geometry: Geometry) -> Result<Self> {
+        let path = path.into();
+        let len = 2 * slot_len(geometry)?;
+        let file = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+        file.set_len(len)
+            .and_then(|()| file.sync_all())
+            .with_context(|| format!("sizing {}", path.display()))?;
+        Ok(Self { path, geometry })
+    }
+
+    /// Opens an existing image and takes its geometry from its length.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read or its length is not two slots of whole sectors.
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
+        let path = path.into();
+        let len = std::fs::metadata(&path)
+            .with_context(|| format!("reading {}", path.display()))?
+            .len();
+        let geometry = geometry_for_len(len).with_context(|| path.display().to_string())?;
+        Ok(Self { path, geometry })
+    }
+
+    /// The file.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The geometry.
+    #[must_use]
+    pub const fn geometry(&self) -> Geometry {
+        self.geometry
+    }
+
+    /// Every byte of the image.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read or its length changed since it was opened.
+    pub fn read_bytes(&self) -> Result<Vec<u8>> {
+        let bytes = std::fs::read(&self.path)
+            .with_context(|| format!("reading {}", self.path.display()))?;
+        ensure!(
+            bytes.len() as u64 == 2 * slot_len(self.geometry)?,
+            "{} changed length to {} bytes",
+            self.path.display(),
+            bytes.len()
+        );
+        Ok(bytes)
+    }
+
+    /// Every byte of one slot.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read.
+    pub fn read_slot(&self, slot: SlotId) -> Result<Vec<u8>> {
+        let range = slot_range(self.geometry, slot)?;
+        let mut bytes = self.read_bytes()?;
+        bytes.truncate(usize::try_from(range.end)?);
+        Ok(bytes.split_off(usize::try_from(range.start)?))
+    }
+
+    /// Decodes both slots.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read.
+    pub fn inspect(&self) -> Result<DiskReport> {
+        inspect_bytes(&self.read_bytes()?, self.geometry)
+    }
+
+    /// Runs the kernel's recovery, `recover_exec`, on the file.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read.
+    pub fn recover(&self) -> Result<Option<(SlotId, CheckpointImage)>> {
+        let mut device = FileDevice::open(&self.path)?;
+        recover_exec(&mut device).with_context(|| format!("recovering {}", self.path.display()))
+    }
+
+    /// Damages a region of one slot and returns the byte range of the file that was
+    /// overwritten.
+    ///
+    /// # Errors
+    ///
+    /// When the region does not resolve (see [`resolve_region`]) or the file cannot be
+    /// read or written.
+    pub fn corrupt(&self, slot: SlotId, region: Region, damage: Damage) -> Result<Range<u64>> {
+        let mut bytes = self.read_slot(slot)?;
+        let range = resolve_region(&bytes, region)?;
+        apply_damage(&mut bytes[range.clone()], damage);
+        let start = slot_range(self.geometry, slot)?.start + range.start as u64;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .with_context(|| format!("opening {} for writing", self.path.display()))?;
+        file.seek(SeekFrom::Start(start))
+            .and_then(|_| file.write_all(&bytes[range.clone()]))
+            .and_then(|()| file.sync_all())
+            .with_context(|| format!("writing {}", self.path.display()))?;
+        Ok(start..start + range.len() as u64)
+    }
+
+    /// Copies the image to `dest`, replacing any file there.
+    ///
+    /// # Errors
+    ///
+    /// When the copy fails.
+    pub fn copy_to(&self, dest: impl Into<PathBuf>) -> Result<Self> {
+        let dest = dest.into();
+        std::fs::copy(&self.path, &dest)
+            .with_context(|| format!("copying {} to {}", self.path.display(), dest.display()))?;
+        Ok(Self {
+            path: dest,
+            geometry: self.geometry,
+        })
+    }
+
+    /// The digests of the two slots.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read.
+    pub fn digests(&self) -> Result<SlotDigests> {
+        let bytes = self.read_bytes()?;
+        let (a, b) = bytes.split_at(bytes.len() / 2);
+        Ok(SlotDigests {
+            a: blake3::hash(a).to_hex().to_string(),
+            b: blake3::hash(b).to_hex().to_string(),
+        })
+    }
+}
+
+/// An image file as the block device of `tardis-slot`.
+///
+/// Writes go to the file at once and a flush is `fdatasync`, which is what QEMU does
+/// with a raw image under `cache=writethrough`.
+#[derive(Debug)]
+pub struct FileDevice {
+    file: File,
+    geometry: Geometry,
+}
+
+impl FileDevice {
+    /// Opens an image for reading and writing.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be opened or its length is not two slots of whole sectors.
+    pub fn open(path: &Path) -> Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        let len = file
+            .metadata()
+            .with_context(|| format!("reading {}", path.display()))?
+            .len();
+        let geometry = geometry_for_len(len).with_context(|| path.display().to_string())?;
+        Ok(Self { file, geometry })
+    }
+
+    /// The file offset of a sector of the device.
+    const fn offset(&self, lba: Lba) -> Result<u64, DevError> {
+        if lba.0 / 2 < self.geometry.slot_sectors {
+            Ok(lba.0 * SECTOR)
+        } else {
+            Err(DevError::OutOfRange(lba))
+        }
+    }
+}
+
+impl BlockDevice for FileDevice {
+    fn geometry(&self) -> Geometry {
+        self.geometry
+    }
+
+    fn read_sector(&mut self, lba: Lba) -> Result<[u8; SECTOR_SIZE], DevError> {
+        let offset = self.offset(lba)?;
+        let mut sector = [0; SECTOR_SIZE];
+        self.file
+            .seek(SeekFrom::Start(offset))
+            .and_then(|_| self.file.read_exact(&mut sector))
+            .map_err(|_| DevError::Io)?;
+        Ok(sector)
+    }
+
+    fn write_sector(&mut self, lba: Lba, data: &[u8; SECTOR_SIZE]) -> Result<(), DevError> {
+        let offset = self.offset(lba)?;
+        self.file
+            .seek(SeekFrom::Start(offset))
+            .and_then(|_| self.file.write_all(data))
+            .map_err(|_| DevError::Io)
+    }
+
+    fn flush(&mut self) -> Result<(), DevError> {
+        self.file.sync_data().map_err(|_| DevError::Io)
+    }
+}
+
+/// Fails unless `image` holds no valid checkpoint. For tests that need a proof that a
+/// kill landed before the first commit point.
+///
+/// # Errors
+///
+/// When either slot is valid or the file cannot be read.
+pub fn ensure_no_checkpoint(image: &DiskImage) -> Result<()> {
+    if let Some((slot, checkpoint)) = image.recover()? {
+        bail!(
+            "slot {slot:?} of {} holds epoch {}",
+            image.path().display(),
+            checkpoint.epoch
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use tardis_slot::{commit_exec, encode_checkpoint, CellId};
+
+    use super::*;
+
+    const SMALL: Geometry = Geometry { slot_sectors: 8 };
+
+    fn checkpoint(epoch: u64, value: u64) -> CheckpointImage {
+        CheckpointImage {
+            epoch: Epoch(epoch),
+            cells: vec![(CellId(0), value.to_le_bytes().to_vec())],
+        }
+    }
+
+    /// A blank image in a temporary directory, with `epochs` commits made to it.
+    fn image_with(epochs: u64) -> (tempfile::TempDir, DiskImage) {
+        let dir = tempfile::tempdir().unwrap();
+        let image = DiskImage::create_blank(dir.path().join("disk.img"), SMALL).unwrap();
+        let mut device = FileDevice::open(image.path()).unwrap();
+        for epoch in 1..=epochs {
+            commit_exec(&mut device, &checkpoint(epoch, epoch * 100)).unwrap();
+        }
+        (dir, image)
+    }
+
+    #[test]
+    fn the_default_geometry_comes_from_the_shared_file() {
+        assert_eq!(DEFAULT_SLOT_SECTORS, 256);
+        assert_eq!(DEFAULT_GEOMETRY.slot_sectors, DEFAULT_SLOT_SECTORS);
+        assert_eq!(parse_decimal(" 42\n"), 42);
+    }
+
+    #[test]
+    fn geometry_follows_the_file_length() {
+        assert_eq!(geometry_for_len(8192).unwrap(), SMALL);
+        for bad in [0, 1, 512, 1023, 1536] {
+            assert!(geometry_for_len(bad).is_err(), "length {bad}");
+        }
+    }
+
+    #[test]
+    fn slots_are_adjacent_and_cover_the_image() {
+        assert_eq!(slot_range(SMALL, SlotId::A).unwrap(), 0..4096);
+        assert_eq!(slot_range(SMALL, SlotId::B).unwrap(), 4096..8192);
+        assert!(slot_range(Geometry { slot_sectors: 0 }, SlotId::A).is_err());
+        let huge = Geometry {
+            slot_sectors: u64::MAX / 512,
+        };
+        assert!(slot_range(huge, SlotId::B).is_err());
+    }
+
+    #[test]
+    fn a_blank_image_is_zeros_and_looks_blank() {
+        let (_dir, image) = image_with(0);
+        assert_eq!(image.geometry(), SMALL);
+        assert_eq!(image.read_bytes().unwrap(), vec![0; 8192]);
+        let report = image.inspect().unwrap();
+        assert!(report.looks_blank());
+        assert_eq!(report.newer(), None);
+        assert_eq!(report.older(), SlotId::A);
+        assert_eq!(report.a.epoch(), None);
+        assert!(image.recover().unwrap().is_none());
+        ensure_no_checkpoint(&image).unwrap();
+    }
+
+    #[test]
+    fn commits_alternate_and_the_report_names_the_newer_slot() {
+        let (_dir, image) = image_with(1);
+        let report = image.inspect().unwrap();
+        assert_eq!(
+            report.a,
+            SlotState::Valid {
+                epoch: Epoch(1),
+                payload_len: 24
+            }
+        );
+        assert_eq!(report.state(SlotId::A), report.a);
+        assert!(!report.looks_blank());
+        assert_eq!(
+            (report.newer(), report.older()),
+            (Some(SlotId::A), SlotId::B)
+        );
+        assert!(ensure_no_checkpoint(&image).is_err());
+
+        let (_dir, image) = image_with(2);
+        let report = image.inspect().unwrap();
+        assert_eq!(report.state(SlotId::B).epoch(), Some(Epoch(2)));
+        assert_eq!(
+            (report.newer(), report.older()),
+            (Some(SlotId::B), SlotId::A)
+        );
+        let (slot, recovered) = image.recover().unwrap().unwrap();
+        assert_eq!((slot, recovered), (SlotId::B, checkpoint(2, 200)));
+
+        let (_dir, image) = image_with(3);
+        assert_eq!(image.inspect().unwrap().newer(), Some(SlotId::A));
+    }
+
+    #[test]
+    fn equal_epochs_choose_slot_a() {
+        let valid = SlotState::Valid {
+            epoch: Epoch(4),
+            payload_len: 0,
+        };
+        let report = DiskReport { a: valid, b: valid };
+        assert_eq!(
+            (report.newer(), report.older()),
+            (Some(SlotId::A), SlotId::B)
+        );
+    }
+
+    #[test]
+    fn reading_a_slot_returns_its_bytes() {
+        let (_dir, image) = image_with(2);
+        let bytes = image.read_bytes().unwrap();
+        assert_eq!(image.read_slot(SlotId::A).unwrap(), bytes[..4096]);
+        assert_eq!(image.read_slot(SlotId::B).unwrap(), bytes[4096..]);
+        let encoded = encode_checkpoint(&checkpoint(2, 200)).unwrap();
+        assert_eq!(
+            image.read_slot(SlotId::B).unwrap()[..encoded.len()],
+            encoded
+        );
+    }
+
+    #[test]
+    fn damage_to_the_newer_header_falls_back_to_the_older_slot() {
+        let (_dir, image) = image_with(2);
+        let before_a = image.read_slot(SlotId::A).unwrap();
+        let written = image
+            .corrupt(SlotId::B, Region::Header, Damage::Flip)
+            .unwrap();
+        assert_eq!(written, 4096..4608);
+        let report = image.inspect().unwrap();
+        assert_eq!(
+            report.b,
+            SlotState::Invalid {
+                reason: DecodeError::BadMagic,
+                header_is_zero: false
+            }
+        );
+        assert_eq!(
+            (report.newer(), report.older()),
+            (Some(SlotId::A), SlotId::B)
+        );
+        assert_eq!(image.read_slot(SlotId::A).unwrap(), before_a);
+        assert_eq!(image.recover().unwrap().unwrap().1, checkpoint(1, 100));
+    }
+
+    #[test]
+    fn damage_to_the_payload_leaves_a_header_that_passes_its_checks() {
+        let (_dir, image) = image_with(2);
+        let written = image
+            .corrupt(SlotId::B, Region::Payload, Damage::Noise(Seed(3)))
+            .unwrap();
+        assert_eq!(written, 4608..4632);
+        assert_eq!(
+            image.inspect().unwrap().b,
+            SlotState::Invalid {
+                reason: DecodeError::BadPayloadHash,
+                header_is_zero: false
+            }
+        );
+    }
+
+    #[test]
+    fn damage_to_both_slots_leaves_no_checkpoint_and_no_blank_look() {
+        let (_dir, image) = image_with(2);
+        image
+            .corrupt(SlotId::A, Region::Whole, Damage::Fill(0xa5))
+            .unwrap();
+        image
+            .corrupt(SlotId::B, Region::Header, Damage::Zero)
+            .unwrap();
+        let report = image.inspect().unwrap();
+        assert_eq!(report.newer(), None);
+        assert!(!report.looks_blank());
+        assert!(matches!(
+            report.b,
+            SlotState::Invalid {
+                header_is_zero: true,
+                ..
+            }
+        ));
+        assert!(image.recover().unwrap().is_none());
+    }
+
+    #[test]
+    fn damage_past_the_payload_changes_nothing_recovery_reads() {
+        let (_dir, image) = image_with(2);
+        image
+            .corrupt(
+                SlotId::B,
+                Region::Sectors { first: 2, count: 6 },
+                Damage::Flip,
+            )
+            .unwrap();
+        assert_eq!(image.inspect().unwrap().newer(), Some(SlotId::B));
+    }
+
+    #[test]
+    fn regions_resolve_inside_the_slot_or_fail() {
+        let (_dir, image) = image_with(1);
+        let slot = image.read_slot(SlotId::A).unwrap();
+        assert_eq!(resolve_region(&slot, Region::Header).unwrap(), 0..512);
+        assert_eq!(resolve_region(&slot, Region::Payload).unwrap(), 512..536);
+        assert_eq!(resolve_region(&slot, Region::Whole).unwrap(), 0..4096);
+        assert_eq!(
+            resolve_region(&slot, Region::Sectors { first: 7, count: 1 }).unwrap(),
+            3584..4096
+        );
+        assert_eq!(
+            resolve_region(&slot, Region::Bytes { offset: 10, len: 5 }).unwrap(),
+            10..15
+        );
+        for bad in [
+            Region::Sectors { first: 7, count: 2 },
+            Region::Sectors { first: 0, count: 0 },
+            Region::Sectors {
+                first: u64::MAX,
+                count: 1,
+            },
+            Region::Sectors {
+                first: 0,
+                count: u64::MAX,
+            },
+            Region::Bytes {
+                offset: 4096,
+                len: 1,
+            },
+            Region::Bytes {
+                offset: u64::MAX,
+                len: 2,
+            },
+            Region::Bytes { offset: 0, len: 0 },
+        ] {
+            assert!(resolve_region(&slot, bad).is_err(), "{bad:?}");
+        }
+        // The other slot is blank: its header announces no payload.
+        let blank = image.read_slot(SlotId::B).unwrap();
+        assert!(resolve_region(&blank, Region::Payload).is_err());
+        assert!(image
+            .corrupt(SlotId::B, Region::Payload, Damage::Flip)
+            .is_err());
+    }
+
+    #[test]
+    fn copies_and_digests_follow_the_bytes() {
+        let (dir, image) = image_with(2);
+        let copy = image.copy_to(dir.path().join("copy.img")).unwrap();
+        assert_eq!(copy.geometry(), image.geometry());
+        assert_eq!(copy.read_bytes().unwrap(), image.read_bytes().unwrap());
+        let digests = image.digests().unwrap();
+        assert_eq!(digests, copy.digests().unwrap());
+        assert_ne!(digests.a, digests.b);
+        assert_eq!(digests.a.len(), 64);
+        copy.corrupt(
+            SlotId::A,
+            Region::Bytes {
+                offset: 4000,
+                len: 1,
+            },
+            Damage::Flip,
+        )
+        .unwrap();
+        let changed = copy.digests().unwrap();
+        assert_ne!(changed.a, digests.a);
+        assert_eq!(changed.b, digests.b);
+        assert_eq!(DiskImage::open(copy.path()).unwrap(), copy);
+    }
+
+    #[test]
+    fn files_that_are_not_images_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("odd.img");
+        assert!(DiskImage::open(&path).is_err());
+        assert!(FileDevice::open(&path).is_err());
+        std::fs::write(&path, [0; 100]).unwrap();
+        assert!(DiskImage::open(&path).is_err());
+        assert!(FileDevice::open(&path).is_err());
+        assert!(DiskImage::create_blank(&path, Geometry { slot_sectors: 0 }).is_err());
+        assert!(DiskImage::create_blank(dir.path().join("no/such/dir.img"), SMALL).is_err());
+        assert!(inspect_bytes(&[0; 100], SMALL).is_err());
+
+        // An image whose file was truncated after it was opened.
+        let image = DiskImage::create_blank(dir.path().join("cut.img"), SMALL).unwrap();
+        std::fs::write(image.path(), [0; 1024]).unwrap();
+        assert!(image.read_bytes().is_err());
+        assert!(image.copy_to(dir.path().join("no/such/copy.img")).is_err());
+    }
+
+    #[test]
+    fn the_file_device_refuses_sectors_outside_the_image() {
+        let (_dir, image) = image_with(0);
+        let mut device = FileDevice::open(image.path()).unwrap();
+        assert_eq!(BlockDevice::geometry(&device), SMALL);
+        assert_eq!(
+            device.read_sector(Lba(16)),
+            Err(DevError::OutOfRange(Lba(16)))
+        );
+        assert_eq!(
+            device.write_sector(Lba(u64::MAX), &[0; SECTOR_SIZE]),
+            Err(DevError::OutOfRange(Lba(u64::MAX)))
+        );
+        device.write_sector(Lba(15), &[7; SECTOR_SIZE]).unwrap();
+        device.flush().unwrap();
+        assert_eq!(device.read_sector(Lba(15)), Ok([7; SECTOR_SIZE]));
+        assert_eq!(image.read_bytes().unwrap()[15 * 512..], [7; SECTOR_SIZE]);
+    }
+
+    #[test]
+    fn a_short_slot_is_invalid_and_not_blank() {
+        assert_eq!(
+            inspect_slot(&[0; 10]),
+            SlotState::Invalid {
+                reason: DecodeError::TooShort,
+                header_is_zero: false
+            }
+        );
+    }
+
+    fn damage() -> impl Strategy<Value = Damage> {
+        prop_oneof![
+            Just(Damage::Flip),
+            Just(Damage::Zero),
+            any::<u8>().prop_map(Damage::Fill),
+            any::<u64>().prop_map(|s| Damage::Noise(Seed(s))),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn flip_and_noise_change_every_byte(
+            bytes in proptest::collection::vec(any::<u8>(), 0..200),
+            seed in any::<u64>(),
+        ) {
+            for damage in [Damage::Flip, Damage::Noise(Seed(seed))] {
+                let mut damaged = bytes.clone();
+                apply_damage(&mut damaged, damage);
+                prop_assert!(damaged.iter().zip(&bytes).all(|(d, b)| d != b));
+            }
+            let mut filled = bytes;
+            apply_damage(&mut filled, Damage::Fill(seed.to_le_bytes()[0]));
+            prop_assert!(filled.iter().all(|b| *b == seed.to_le_bytes()[0]));
+            apply_damage(&mut filled, Damage::Zero);
+            prop_assert!(filled.iter().all(|b| *b == 0));
+        }
+
+        /// Damage confined to one slot never changes what the other slot decodes to,
+        /// and recovery on the file agrees with the report.
+        #[test]
+        fn damage_stays_in_its_slot(
+            epochs in 0u64..5,
+            target_b in any::<bool>(),
+            first in 0u64..8,
+            count in 1u64..8,
+            damage in damage(),
+        ) {
+            let (_dir, image) = image_with(epochs);
+            let (target, other) = if target_b { (SlotId::B, SlotId::A) } else { (SlotId::A, SlotId::B) };
+            let before = image.inspect().unwrap();
+            let other_bytes = image.read_slot(other).unwrap();
+            let count = count.min(8 - first);
+            image.corrupt(target, Region::Sectors { first, count }, damage).unwrap();
+
+            let after = image.inspect().unwrap();
+            prop_assert_eq!(after.state(other), before.state(other));
+            prop_assert_eq!(image.read_slot(other).unwrap(), other_bytes);
+            let recovered = image.recover().unwrap();
+            prop_assert_eq!(recovered.as_ref().map(|(slot, _)| *slot), after.newer());
+            prop_assert_eq!(
+                recovered.map(|(_, image)| image.epoch),
+                after.newer().and_then(|slot| after.state(slot).epoch())
+            );
+            // With the other slot valid, the image still recovers.
+            if before.state(other).epoch().is_some() {
+                prop_assert!(after.newer().is_some());
+            }
+        }
+    }
+}

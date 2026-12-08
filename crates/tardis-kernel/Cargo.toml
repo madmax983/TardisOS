@@ -1,0 +1,44 @@
+[package]
+name = "tardis-kernel"
+description = "Bare-metal x86_64 kernel for TardisOS: boot, serial, virtio-blk behind the verified slot codec, the counter task and its checkpoints."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+# The kernel only builds for `x86_64-unknown-none`:
+#
+#   cargo build -p tardis-kernel --target x86_64-unknown-none --release
+#
+# It is a workspace member but not a default member, so host commands never see it.
+# The one exception is the library's unit tests, which run on the host:
+#
+#   cargo test -p tardis-kernel --lib
+[lib]
+bench = false
+doctest = false
+
+[[bin]]
+name = "tardis-kernel"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+# Off by default. Runs the one-shot timer determinism measurement of ADR 0001 and prints
+# one `# TIMER-PROBE` line per sample.
+timer-probe = []
+
+[dependencies]
+tardis-slot = { workspace = true }
+thiserror = { workspace = true }
+# Limine boot protocol structures (requests and responses).
+limine = "0.5.0"
+# Free-list heap over a static region; `tardis-slot` needs `alloc`.
+linked_list_allocator = "0.10.6"
+
+[lints]
+workspace = true

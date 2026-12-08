@@ -1,0 +1,84 @@
+# TardisOS workspace.
+#
+# Layout (see docs/adr/0001-milestone-0-decisions.md, "Workspace arrangement"):
+#
+#   crates/tardis-slot     verified slot codec, `no_std`; host and kernel
+#   crates/tardis-harness  QEMU test harness, `std`; host only
+#   crates/tardis-kernel   bare-metal kernel, `no_std` + `no_main`; x86_64-unknown-none only
+#
+# `default-members` lists the host crates only, so a bare `cargo build`, `cargo test`,
+# `cargo clippy` or `cargo llvm-cov` at the root never tries to build the kernel for the
+# host. `crates/tardis-kernel` is in `members` and NOT in `default-members`; build it with
+#
+#   cargo build -p tardis-kernel --target x86_64-unknown-none --release
+#
+# or `scripts/build-kernel.sh`, which also makes the boot ISO.
+#
+# Do not pass `--workspace` to host commands: it would pull the kernel into a host build.
+
+[workspace]
+resolver = "2"
+members = ["crates/tardis-slot", "crates/tardis-harness", "crates/tardis-kernel"]
+default-members = ["crates/tardis-slot", "crates/tardis-harness"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.97"
+license = "Apache-2.0"
+repository = "https://github.com/madmax983/TardisOS"
+publish = false
+
+[workspace.dependencies]
+tardis-slot = { path = "crates/tardis-slot" }
+
+# Verus standard library. The version is pinned exactly so that it matches the installed
+# `verus` binary (0.2026.12.06); the two are released together.
+# `default-features = false` drops `std` and `alloc` so the crate stays `no_std`.
+vstd = { version = "=0.0.0-2026-12-06-0432", default-features = false }
+
+# BLAKE3, portable implementation only. Without `std` the crate still selects SSE2,
+# SSE4.1, AVX2 and AVX-512 code at run time through CPUID. The `no_*` features switch
+# that dispatch off, which the kernel needs (SSE and AVX state are not enabled in ring 0)
+# and which keeps instruction-count benchmarks independent of the host CPU. `pure`
+# stops the build script from assembling the C/assembly back ends.
+blake3 = { version = "1.8.9", default-features = false, features = [
+    "pure",
+    "no_sse2",
+    "no_sse41",
+    "no_avx2",
+    "no_avx512",
+] }
+
+thiserror = { version = "2.0.21", default-features = false }
+anyhow = "1.0.105"
+tokio = "1.54.1"
+proptest = "1.12.0"
+serde_json = "1.0.156"
+tempfile = "3.27.0"
+iai-callgrind = "=0.16.2"
+
+# Lints are warnings locally and errors in CI:
+#
+#   cargo clippy --all-targets -- -D warnings
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+# `verus_only` and `verus_keep_ghost` are set by the Verus driver during verification.
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(verus_only)',
+    'cfg(verus_keep_ghost)',
+] }
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+# House rule: no `unwrap()` or `expect()` outside tests (see clippy.toml).
+unwrap_used = "warn"
+expect_used = "warn"
+
+# The host tests hash a few million sectors. BLAKE3's portable code is several times
+# slower without optimisation, so it is optimised in debug builds too. This changes no
+# behaviour and does not touch the crates under test.
+[profile.dev.package.blake3]
+opt-level = 3

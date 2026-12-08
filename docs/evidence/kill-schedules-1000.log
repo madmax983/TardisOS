@@ -1,0 +1,1006 @@
+# 1,000 kill schedules: harness and kernel sources of commit 1dc4d26, the commit before the one that adds this log.
+# Run 2026-12-07 in the development container (4 CPUs, Linux 6.18.44): QEMU 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20), SeaBIOS 1.16.3-2, Limine 8.7.0, Rust 1.97.0, default checkpoint interval.
+# Command, for part in 0..9: TARDIS_KILL_SEED=$part TARDIS_KILL_SCHEDULES=100 TARDIS_KILL_LOG=<this file> cargo test -p tardis-harness --test qemu kill -- --nocapture
+# Each of the ten runs ended with "test result: ok. 5 passed; 0 failed". Every boot was also judged by check_no_failed_commits.
+# Totals: 1,000 schedules, 1,986 kills: 337 inside a commit before its commit point, 56 after it and before the acknowledgement, 1,593 between commits.
+# Lines that start with "# " are not outcomes; the harness skips them when it reads a log.
+ok seed=10197425659288817868 [seed 10197425659288817868: BootReport#1/write#1+0us Commit#3+9127us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=15411562794258492569 [seed 15411562794258492569: Commit#2+21297us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=13095765041815550604 [seed 13095765041815550604: BootReport#1/write#3+8570us spawn+303232us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=14785262571393471969 [seed 14785262571393471969: Commit#3+16981us BootReport#1/write#2+24151us BootReport#1+14034us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=10209186765177972701 [seed 10209186765177972701: Commit#3+17116us BootReport#1/write#2+7821us] kills-in-commit=1/2 final boot: RESUME 5 47 violations: none
+ok seed=2185783226670456998 [seed 2185783226670456998: Commit#3+29863us] kills-in-commit=1/1 final boot: RESUME 4 38 violations: none
+ok seed=767517958328150334 [seed 767517958328150334: Commit#2+28690us Tick#29+0us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=16255797030831505760 [seed 16255797030831505760: Commit#1+0us Commit#3/write#2+0us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=1646613091364271840 [seed 1646613091364271840: Commit#1/write#4+9300us Tick#20+8584us Tick#26+9161us] kills-in-commit=1/3 final boot: RESUME 7 66 violations: none
+ok seed=113842805673892470 [seed 113842805673892470: Tick#24+24581us Tick#28+10495us] kills-in-commit=1/2 final boot: RESUME 7 66 violations: none
+ok seed=6760158724478423678 [seed 6760158724478423678: BootReport#1+21885us Commit#3+0us BootReport#1+29768us] kills-in-commit=0/3 final boot: RESUME 4 38 violations: none
+ok seed=3848273029198233248 [seed 3848273029198233248: Commit#3+22184us Commit#3/write#4+20750us spawn+2657051us] kills-in-commit=0/3 final boot: RESUME 110 1047 violations: none
+ok seed=12347143308622342326 [seed 12347143308622342326: Commit#2/write#2+0us Commit#3/write#3+18096us Commit#2+25388us] kills-in-commit=1/3 final boot: RESUME 10 95 violations: none
+ok seed=477878154162434361 [seed 477878154162434361: Commit#1+13095us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=9065411880580686152 [seed 9065411880580686152: spawn+3115474us] kills-in-commit=0/1 final boot: RESUME 122 1161 violations: none
+ok seed=16000276379709037960 [seed 16000276379709037960: Commit#2+20193us Commit#2/write#1+8242us Tick#3+0us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=14444110562597985002 [seed 14444110562597985002: Commit#2/write#2+16295us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=12555052847714210552 [seed 12555052847714210552: Tick#29+3622us Tick#21+28548us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=8750772152942851337 [seed 8750772152942851337: BootReport#1/write#2+0us Commit#2+9368us Tick#7+0us] kills-in-commit=1/3 final boot: RESUME 2 19 violations: none
+ok seed=3767550731803618205 [seed 3767550731803618205: BootReport#1/write#3+3403us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=11120523031976515577 [seed 11120523031976515577: Commit#2/write#2+9421us Commit#3+2779us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=16297190424050513590 [seed 16297190424050513590: Commit#3+6199us BootReport#1/write#3+364us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=17853501640029977478 [seed 17853501640029977478: Commit#3/write#3+6002us Commit#2+21111us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=437452798701799219 [seed 437452798701799219: BootReport#1+0us Tick#6+4740us BootReport#1+8567us] kills-in-commit=1/3 final boot: NO VALID CHECKPOINT violations: none
+ok seed=16871379339658449773 [seed 16871379339658449773: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=10599308447124591094 [seed 10599308447124591094: Commit#3/write#3+9677us BootReport#1+28404us Commit#1+10001us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=8366158798220646995 [seed 8366158798220646995: BootReport#1+16301us Commit#3/write#1+5879us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=13861671017734157040 [seed 13861671017734157040: Tick#4+24959us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=15210234180890024798 [seed 15210234180890024798: Commit#2+5432us Commit#1+25166us BootReport#1+123us] kills-in-commit=0/3 final boot: RESUME 4 38 violations: none
+ok seed=12888230728991558123 [seed 12888230728991558123: Commit#3+9201us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=9293766327572135270 [seed 9293766327572135270: spawn+2192643us Tick#5+19583us BootReport#1+8945us] kills-in-commit=0/3 final boot: RESUME 52 495 violations: none
+ok seed=7225714496516547921 [seed 7225714496516547921: Commit#3/write#2+23378us Tick#21+5696us Tick#8+28251us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=6308097819287038046 [seed 6308097819287038046: Tick#22+14455us Commit#3+25442us Tick#21+27763us] kills-in-commit=1/3 final boot: RESUME 11 104 violations: none
+ok seed=14371824441908986114 [seed 14371824441908986114: spawn+2482917us spawn+3738089us BootReport#1+26448us] kills-in-commit=0/3 final boot: RESUME 270 2571 violations: none
+ok seed=6232572806051533414 [seed 6232572806051533414: BootReport#1/write#2+9096us Commit#1/write#3+28681us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=8939094822540634293 [seed 8939094822540634293: Commit#3/write#2+22327us BootReport#1/write#2+0us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=2365809081004717764 [seed 2365809081004717764: BootReport#1/write#1+7593us Commit#3/write#4+10926us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=8418817355207384713 [seed 8418817355207384713: BootReport#1+20371us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=3833697105226344800 [seed 3833697105226344800: spawn+1307807us Commit#1+29372us] kills-in-commit=1/2 final boot: RESUME 22 209 violations: none
+ok seed=16974746803445182614 [seed 16974746803445182614: Tick#6+0us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=12426946629545855254 [seed 12426946629545855254: BootReport#1/write#3+14664us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=12595648384078430037 [seed 12595648384078430037: Commit#1+28325us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=4096164115314935759 [seed 4096164115314935759: Commit#3/write#1+0us BootReport#1+28407us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=13896999210054665151 [seed 13896999210054665151: BootReport#1/write#2+15524us Tick#7+28186us Commit#3/write#1+8980us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=17259468139526050396 [seed 17259468139526050396: Commit#1/write#2+0us Commit#1+18844us] kills-in-commit=2/2 final boot: RESUME 3 28 violations: none
+ok seed=11549641793066081129 [seed 11549641793066081129: Commit#2/write#1+25174us Commit#2+13463us Commit#1/write#1+23621us] kills-in-commit=1/3 final boot: RESUME 9 85 violations: none
+ok seed=15195807494751949445 [seed 15195807494751949445: spawn+1055083us Commit#2/write#1+0us Commit#2/write#4+0us] kills-in-commit=3/3 final boot: RESUME 5 47 violations: none
+ok seed=16348488936983766523 [seed 16348488936983766523: Commit#2+4493us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=7773855774463566053 [seed 7773855774463566053: Tick#10+1109us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=7094051681732978455 [seed 7094051681732978455: Tick#3+17653us Commit#1/write#2+5563us] kills-in-commit=1/2 final boot: RESUME 2 19 violations: none
+ok seed=3255970730796690312 [seed 3255970730796690312: Commit#1+5075us Commit#2+17400us Tick#5+0us] kills-in-commit=0/3 final boot: RESUME 4 38 violations: none
+ok seed=12206707908545124653 [seed 12206707908545124653: Tick#9+0us BootReport#1/write#4+2801us Commit#3+15937us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=4441361489390089985 [seed 4441361489390089985: Commit#1+22920us Commit#2+21051us Tick#9+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=5693991208105516368 [seed 5693991208105516368: BootReport#1+1260us Commit#2+416us BootReport#1+0us] kills-in-commit=0/3 final boot: RESUME 2 19 violations: none
+ok seed=15755268708132541909 [seed 15755268708132541909: Commit#3+9598us Commit#2+0us Commit#3+24545us] kills-in-commit=0/3 final boot: RESUME 9 85 violations: none
+ok seed=11843080410010330758 [seed 11843080410010330758: Tick#3+23884us Commit#1/write#4+12852us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=12444278913108111944 [seed 12444278913108111944: BootReport#1/write#3+11443us Commit#3/write#3+11096us BootReport#1/write#1+0us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=9530951641239244507 [seed 9530951641239244507: Tick#1+8086us] kills-in-commit=1/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=276226229902927809 [seed 276226229902927809: Commit#1+26619us Commit#3+12411us Commit#1/write#2+10002us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=12280381275272892467 [seed 12280381275272892467: spawn+1947447us Commit#3/write#2+3710us Tick#10+23912us] kills-in-commit=0/3 final boot: RESUME 75 714 violations: none
+ok seed=11545893682710122212 [seed 11545893682710122212: spawn+775834us Tick#10+12768us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=456320066346566439 [seed 456320066346566439: Tick#20+0us spawn+197074us Commit#2+0us] kills-in-commit=0/3 final boot: RESUME 4 38 violations: none
+ok seed=5378521455738052366 [seed 5378521455738052366: Commit#1+0us Commit#2+29978us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=6787221827309704049 [seed 6787221827309704049: spawn+3403594us Tick#24+2803us Tick#11+0us] kills-in-commit=0/3 final boot: RESUME 126 1199 violations: none
+ok seed=18310622001117973945 [seed 18310622001117973945: Commit#1+5457us Tick#8+9588us] kills-in-commit=1/2 final boot: RESUME 1 9 violations: none
+ok seed=12058240610107937432 [seed 12058240610107937432: Commit#3+24888us Tick#17+9269us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=1927666826638720844 [seed 1927666826638720844: spawn+2882306us Commit#3+25902us Commit#1+0us] kills-in-commit=1/3 final boot: RESUME 108 1028 violations: none
+ok seed=5331801255557921344 [seed 5331801255557921344: Tick#26+0us Tick#14+12099us BootReport#1+23757us] kills-in-commit=0/3 final boot: RESUME 4 38 violations: none
+ok seed=9016394612499082459 [seed 9016394612499082459: Commit#1+10222us BootReport#1+6735us Commit#1/write#1+5227us] kills-in-commit=0/3 final boot: RESUME 3 28 violations: none
+ok seed=11626779648017232210 [seed 11626779648017232210: Commit#2+1110us BootReport#1+3243us Commit#2+15888us] kills-in-commit=0/3 final boot: RESUME 4 38 violations: none
+ok seed=2657361545656116537 [seed 2657361545656116537: Commit#2+0us spawn+2084358us Tick#24+3191us] kills-in-commit=0/3 final boot: RESUME 69 657 violations: none
+ok seed=8005909216535104895 [seed 8005909216535104895: Commit#2+28693us BootReport#1+26552us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=8618932351216734533 [seed 8618932351216734533: Commit#1+8932us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=16758550271718599388 [seed 16758550271718599388: BootReport#1+20831us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=15129858186637768517 [seed 15129858186637768517: Commit#2+3831us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=6529095236773251049 [seed 6529095236773251049: Tick#2+0us Tick#26+13960us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=11613332923268552397 [seed 11613332923268552397: Commit#2/write#3+0us Tick#16+20270us] kills-in-commit=2/2 final boot: RESUME 5 47 violations: none
+ok seed=10553961316563268532 [seed 10553961316563268532: Tick#6+29206us Tick#3+0us Commit#1+0us] kills-in-commit=1/3 final boot: RESUME 3 28 violations: none
+ok seed=16786873315249278303 [seed 16786873315249278303: Commit#1+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=5024550587167370602 [seed 5024550587167370602: Commit#1/write#4+2718us Commit#3+12358us Tick#9+14347us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=1419345177349913673 [seed 1419345177349913673: Commit#1+13955us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=3276891753178177672 [seed 3276891753178177672: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=1648074300389992778 [seed 1648074300389992778: Commit#2+0us BootReport#1+0us Commit#2+23907us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=5393439008269079647 [seed 5393439008269079647: Tick#28+21773us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=18086432264945264516 [seed 18086432264945264516: Commit#1+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=7947111625831312680 [seed 7947111625831312680: BootReport#1+19341us Commit#1+10520us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=13178371950810776971 [seed 13178371950810776971: spawn+199744us Commit#3/write#1+1367us Commit#2+2915us] kills-in-commit=1/3 final boot: RESUME 5 47 violations: none
+ok seed=1365789494099227969 [seed 1365789494099227969: Commit#3+3399us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=5993221243288729962 [seed 5993221243288729962: Tick#20+11560us Commit#2/write#2+13724us Commit#1+0us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=12544937276284675856 [seed 12544937276284675856: spawn+2804543us] kills-in-commit=0/1 final boot: RESUME 103 980 violations: none
+ok seed=7488140778530237096 [seed 7488140778530237096: Commit#2/write#2+20224us Tick#4+0us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=4782103127141802179 [seed 4782103127141802179: Commit#3+3977us Commit#3+0us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=5385949652983369824 [seed 5385949652983369824: BootReport#1+12658us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=5175458184301837163 [seed 5175458184301837163: BootReport#1/write#2+18016us Commit#2/write#2+23604us Commit#2/write#2+21695us] kills-in-commit=1/3 final boot: RESUME 9 85 violations: none
+ok seed=16297146932782424940 [seed 16297146932782424940: Commit#2+6904us Commit#1+18101us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=10706877141435940975 [seed 10706877141435940975: Commit#1+0us Tick#6+24056us Commit#2/write#3+0us] kills-in-commit=1/3 final boot: RESUME 5 47 violations: none
+ok seed=5205705085746356421 [seed 5205705085746356421: Commit#3+15098us Commit#2+26818us] kills-in-commit=1/2 final boot: RESUME 6 57 violations: none
+ok seed=1450202632215974882 [seed 1450202632215974882: Tick#1+9982us Commit#1+23662us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=3053727596261409089 [seed 3053727596261409089: Commit#2/write#4+0us Commit#2+0us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=7940518351671125455 [seed 7940518351671125455: Commit#1+0us Tick#4+102us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=951727516124907888 [seed 951727516124907888: Commit#3+18187us Commit#1/write#4+19295us] kills-in-commit=1/2 final boot: RESUME 7 66 violations: none
+ok seed=8272332605397375394 [seed 8272332605397375394: Tick#18+8860us Tick#23+0us Tick#26+7932us] kills-in-commit=2/3 final boot: RESUME 5 47 violations: none
+ok seed=4065710335247709233 [seed 4065710335247709233: spawn+1362882us Tick#22+25420us] kills-in-commit=0/2 final boot: RESUME 15 142 violations: none
+ok seed=15808632895367290197 [seed 15808632895367290197: BootReport#1/write#4+16631us Commit#3/write#1+3483us] kills-in-commit=2/2 final boot: RESUME 5 47 violations: none
+ok seed=8245816924784374205 [seed 8245816924784374205: Commit#2/write#3+19140us BootReport#1/write#1+12107us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=7052877160907753981 [seed 7052877160907753981: Commit#2+16191us Tick#28+0us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=11843707707096190276 [seed 11843707707096190276: spawn+912628us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=3582877866759314287 [seed 3582877866759314287: Commit#3+7382us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=15435286280976556890 [seed 15435286280976556890: Commit#3+17324us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=17997314582427015693 [seed 17997314582427015693: BootReport#1+26766us Commit#1+20962us BootReport#1+22379us] kills-in-commit=2/3 final boot: RESUME 3 28 violations: none
+ok seed=13907292851487209475 [seed 13907292851487209475: Commit#1/write#2+28118us Commit#2/write#4+0us] kills-in-commit=1/2 final boot: RESUME 6 57 violations: none
+ok seed=13498119865947365656 [seed 13498119865947365656: Commit#1/write#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=7414735322448701419 [seed 7414735322448701419: spawn+3012600us Commit#2+0us BootReport#1+23301us] kills-in-commit=0/3 final boot: RESUME 102 971 violations: none
+ok seed=10025450198839969558 [seed 10025450198839969558: Commit#3+29653us] kills-in-commit=1/1 final boot: RESUME 4 38 violations: none
+ok seed=15202353663587531424 [seed 15202353663587531424: Tick#26+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=15033900873263322880 [seed 15033900873263322880: Tick#3+24859us Commit#1/write#1+6822us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=7688052855335259823 [seed 7688052855335259823: Commit#2/write#4+6340us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=18322986277438349970 [seed 18322986277438349970: BootReport#1+0us Tick#21+18160us Tick#28+13129us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=7653964824058340432 [seed 7653964824058340432: Commit#3/write#4+0us] kills-in-commit=1/1 final boot: RESUME 5 47 violations: none
+ok seed=9941242374511751585 [seed 9941242374511751585: Commit#2/write#2+0us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=7996754123927065346 [seed 7996754123927065346: spawn+2667935us Tick#9+12773us] kills-in-commit=0/2 final boot: RESUME 101 961 violations: none
+ok seed=4894831020578395683 [seed 4894831020578395683: Commit#3/write#3+29847us] kills-in-commit=0/1 final boot: RESUME 6 57 violations: none
+ok seed=4627167503808551677 [seed 4627167503808551677: BootReport#1/write#1+18158us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=17995675088438096631 [seed 17995675088438096631: BootReport#1/write#3+8013us BootReport#1+0us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=2015865750082288233 [seed 2015865750082288233: BootReport#1/write#2+21173us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=1774986373855807433 [seed 1774986373855807433: BootReport#1/write#4+0us Commit#3/write#2+16194us] kills-in-commit=1/2 final boot: RESUME 5 47 violations: none
+ok seed=17477233020323904228 [seed 17477233020323904228: BootReport#1/write#2+10549us BootReport#1+4743us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=12616334324221305648 [seed 12616334324221305648: Commit#3+9513us Tick#12+29237us BootReport#1+18319us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=17957520803752960829 [seed 17957520803752960829: BootReport#1/write#4+16297us Commit#1/write#4+0us Commit#3+24664us] kills-in-commit=1/3 final boot: RESUME 8 76 violations: none
+ok seed=13590610809026806371 [seed 13590610809026806371: BootReport#1+14570us Tick#15+148us Commit#1/write#1+0us] kills-in-commit=2/3 final boot: RESUME 3 28 violations: none
+ok seed=14390814082829446311 [seed 14390814082829446311: Commit#2+0us Tick#18+6771us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=3804873939726633485 [seed 3804873939726633485: BootReport#1+23404us Tick#13+15277us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=13328502150024181799 [seed 13328502150024181799: Commit#1/write#2+0us spawn+3443882us] kills-in-commit=1/2 final boot: RESUME 150 1428 violations: none
+ok seed=7258360240426896898 [seed 7258360240426896898: BootReport#1/write#1+12412us Commit#2+3498us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=14444347486792246854 [seed 14444347486792246854: Commit#2/write#4+6300us Tick#5+18474us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=2102323631756518109 [seed 2102323631756518109: BootReport#1+19586us Commit#2+0us Commit#1+19493us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=7005078361976430319 [seed 7005078361976430319: spawn+3438943us] kills-in-commit=0/1 final boot: RESUME 150 1428 violations: none
+ok seed=2038286833511255627 [seed 2038286833511255627: Commit#3+25684us Tick#3+26166us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=11876182114323535821 [seed 11876182114323535821: Commit#2+7764us Commit#2+0us Commit#1+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=2936719180485017746 [seed 2936719180485017746: Commit#2+10021us BootReport#1+6287us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=1829195345430319672 [seed 1829195345430319672: Tick#28+25592us BootReport#1+28047us Commit#1/write#2+443us] kills-in-commit=1/3 final boot: RESUME 7 66 violations: none
+ok seed=12603678539477389873 [seed 12603678539477389873: BootReport#1+23780us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=61054285781937552 [seed 61054285781937552: Tick#25+9710us Commit#2+0us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=13991885910024854226 [seed 13991885910024854226: Commit#3+19437us Tick#18+0us Commit#1/write#4+6323us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=7616254468721370553 [seed 7616254468721370553: BootReport#1/write#2+27265us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=23243522173066086 [seed 23243522173066086: Commit#2/write#4+1753us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=13396524342452333211 [seed 13396524342452333211: BootReport#1+28008us Commit#2+7606us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=8741993342053041790 [seed 8741993342053041790: BootReport#1+5814us Commit#1+953us Commit#2+11720us] kills-in-commit=0/3 final boot: RESUME 3 28 violations: none
+ok seed=3545353126409790219 [seed 3545353126409790219: Tick#1+0us Tick#2+18744us Tick#6+10681us] kills-in-commit=0/3 final boot: RESUME 1 9 violations: none
+ok seed=14095779865852399 [seed 14095779865852399: Commit#3+0us Tick#6+12651us BootReport#1/write#1+16173us] kills-in-commit=1/3 final boot: RESUME 4 38 violations: none
+ok seed=6042091061083855362 [seed 6042091061083855362: Commit#1+14517us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=10833008203718707896 [seed 10833008203718707896: Tick#2+14176us BootReport#1/write#3+12455us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=13611079413825682140 [seed 13611079413825682140: Commit#1/write#3+0us Commit#3+0us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=1682088663596157511 [seed 1682088663596157511: spawn+136000us BootReport#1+25861us BootReport#1+29458us] kills-in-commit=1/3 final boot: RESUME 3 28 violations: none
+ok seed=8540763082062724096 [seed 8540763082062724096: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=9091889713906294835 [seed 9091889713906294835: BootReport#1+11125us Commit#3+2063us Commit#3+16923us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=13232554140269977546 [seed 13232554140269977546: Commit#2+28964us spawn+246094us Tick#10+5796us] kills-in-commit=0/3 final boot: RESUME 3 28 violations: none
+ok seed=16919780166435239525 [seed 16919780166435239525: Commit#3+1732us Commit#1/write#4+21324us Commit#2/write#3+19527us] kills-in-commit=0/3 final boot: RESUME 11 104 violations: none
+ok seed=385479246730672046 [seed 385479246730672046: Commit#1/write#4+16004us Commit#1/write#1+1876us spawn+2707182us] kills-in-commit=2/3 final boot: RESUME 108 1028 violations: none
+ok seed=18360630389889099187 [seed 18360630389889099187: BootReport#1+3289us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=15430737021962247980 [seed 15430737021962247980: Tick#29+27887us Commit#2/write#4+0us] kills-in-commit=1/2 final boot: RESUME 8 76 violations: none
+ok seed=17735112019140610954 [seed 17735112019140610954: BootReport#1+18982us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=4549173692327396855 [seed 4549173692327396855: BootReport#1+22622us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=5440043576068459563 [seed 5440043576068459563: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=6119168273022269344 [seed 6119168273022269344: Commit#3/write#2+0us Commit#3+25151us Commit#3+2082us] kills-in-commit=0/3 final boot: RESUME 11 104 violations: none
+ok seed=4195864864909941101 [seed 4195864864909941101: BootReport#1+0us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=7219722393194707599 [seed 7219722393194707599: Tick#19+28697us] kills-in-commit=1/1 final boot: RESUME 3 28 violations: none
+ok seed=15249508569632520868 [seed 15249508569632520868: Tick#7+902us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=2569368230636428604 [seed 2569368230636428604: Commit#1/write#2+29364us Tick#29+0us Commit#3+0us] kills-in-commit=0/3 final boot: RESUME 10 95 violations: none
+ok seed=15333451838096328457 [seed 15333451838096328457: Commit#3+20100us] kills-in-commit=1/1 final boot: RESUME 3 28 violations: none
+ok seed=5192841109969670928 [seed 5192841109969670928: Commit#1/write#1+20811us Commit#2/write#4+0us] kills-in-commit=1/2 final boot: RESUME 6 57 violations: none
+ok seed=7113617815386435843 [seed 7113617815386435843: Commit#1+25458us Commit#1+0us Commit#1+0us] kills-in-commit=0/3 final boot: RESUME 4 38 violations: none
+ok seed=10490878096699816132 [seed 10490878096699816132: Commit#2+10404us spawn+2708281us Commit#2/write#1+12161us] kills-in-commit=1/3 final boot: RESUME 115 1095 violations: none
+ok seed=17349638310299626490 [seed 17349638310299626490: BootReport#1+26014us Commit#2/write#3+993us Commit#1+1222us] kills-in-commit=1/3 final boot: RESUME 4 38 violations: none
+ok seed=54938754864459736 [seed 54938754864459736: spawn+436768us Tick#13+15161us Commit#2+29875us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=4273606180072993462 [seed 4273606180072993462: Commit#1+2715us Commit#1+0us Commit#2/write#3+26633us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=18285574047249112900 [seed 18285574047249112900: Tick#17+17317us Commit#1/write#2+0us Commit#1/write#1+370us] kills-in-commit=3/3 final boot: RESUME 4 38 violations: none
+ok seed=2217898544948500584 [seed 2217898544948500584: Commit#3/write#2+4591us spawn+3134606us] kills-in-commit=0/2 final boot: RESUME 146 1390 violations: none
+ok seed=15607603952218278042 [seed 15607603952218278042: Commit#1/write#2+0us spawn+3591949us BootReport#1+12764us] kills-in-commit=1/3 final boot: RESUME 158 1504 violations: none
+ok seed=5230025309345987422 [seed 5230025309345987422: Commit#2/write#3+28351us BootReport#1+0us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=16335789579891940946 [seed 16335789579891940946: Commit#1+9706us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=7363420929491819918 [seed 7363420929491819918: spawn+1099487us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=11277956768880074310 [seed 11277956768880074310: Tick#12+17877us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=13368448471804064589 [seed 13368448471804064589: BootReport#1+21933us] kills-in-commit=1/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=4071446132920857089 [seed 4071446132920857089: Commit#3/write#1+13283us] kills-in-commit=1/1 final boot: RESUME 4 38 violations: none
+ok seed=10512810185557093945 [seed 10512810185557093945: Tick#8+5715us BootReport#1+18626us] kills-in-commit=2/2 final boot: RESUME 1 9 violations: none
+ok seed=6947845593120758337 [seed 6947845593120758337: Commit#1+6633us Tick#21+13497us Commit#1+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=14197788306170906065 [seed 14197788306170906065: Commit#3/write#3+1796us BootReport#1+0us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=7548370790351994592 [seed 7548370790351994592: Commit#1/write#2+15950us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=612861018313174923 [seed 612861018313174923: spawn+1046842us BootReport#1/write#2+26126us] kills-in-commit=2/2 final boot: RESUME 7 66 violations: none
+ok seed=3816342078641698447 [seed 3816342078641698447: Commit#1/write#4+0us Tick#23+0us Tick#15+15373us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=16067153081873139938 [seed 16067153081873139938: spawn+2564569us BootReport#1+15771us] kills-in-commit=0/2 final boot: RESUME 99 942 violations: none
+ok seed=15432889992874918653 [seed 15432889992874918653: Tick#12+0us Commit#1+25233us Tick#3+7903us] kills-in-commit=0/3 final boot: RESUME 3 28 violations: none
+ok seed=3672853375506567277 [seed 3672853375506567277: Tick#6+14299us BootReport#1/write#2+574us Tick#4+26780us] kills-in-commit=2/3 final boot: RESUME 2 19 violations: none
+ok seed=15750546407216160810 [seed 15750546407216160810: Commit#2+10806us Tick#10+5226us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=8068176241051838011 [seed 8068176241051838011: Commit#2+21693us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=6826627696530181419 [seed 6826627696530181419: BootReport#1+0us Commit#1/write#3+22566us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=67173117499790430 [seed 67173117499790430: Commit#2+16481us BootReport#1/write#1+17875us] kills-in-commit=2/2 final boot: RESUME 4 38 violations: none
+ok seed=4289776198792681794 [seed 4289776198792681794: Tick#18+18874us Commit#3/write#4+0us] kills-in-commit=1/2 final boot: RESUME 6 57 violations: none
+ok seed=1648123709085363335 [seed 1648123709085363335: BootReport#1+0us BootReport#1/write#3+7116us Commit#2+14945us] kills-in-commit=0/3 final boot: RESUME 4 38 violations: none
+ok seed=6813841303461807659 [seed 6813841303461807659: Commit#2+24256us BootReport#1+25228us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=5905048755232493051 [seed 5905048755232493051: Commit#1+19129us Commit#3+0us BootReport#1/write#4+23321us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=15463151860422435638 [seed 15463151860422435638: spawn+2263727us] kills-in-commit=0/1 final boot: RESUME 67 638 violations: none
+ok seed=12910320102429606755 [seed 12910320102429606755: BootReport#1/write#3+38us Commit#2/write#2+0us] kills-in-commit=2/2 final boot: RESUME 4 38 violations: none
+ok seed=14056909839264739897 [seed 14056909839264739897: Commit#2+0us BootReport#1/write#3+10640us Commit#3+0us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=3029632735182633804 [seed 3029632735182633804: BootReport#1+3680us Commit#1+9766us Commit#3/write#4+12817us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=10225383935877106894 [seed 10225383935877106894: BootReport#1/write#3+13721us Tick#28+12771us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=12488618551094263612 [seed 12488618551094263612: Commit#3+0us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=2197489633661498692 [seed 2197489633661498692: spawn+3446302us] kills-in-commit=1/1 final boot: RESUME 159 1514 violations: none
+ok seed=11046350022750091176 [seed 11046350022750091176: BootReport#1+0us BootReport#1/write#1+29462us BootReport#1/write#3+0us] kills-in-commit=0/3 final boot: RESUME 4 38 violations: none
+ok seed=12185086641891062121 [seed 12185086641891062121: BootReport#1+11102us Tick#19+0us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=10077838342560214633 [seed 10077838342560214633: Tick#15+14711us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=1875305640540392444 [seed 1875305640540392444: BootReport#1+5519us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=12192373953531858340 [seed 12192373953531858340: BootReport#1+27948us Commit#1+5980us] kills-in-commit=1/2 final boot: RESUME 2 19 violations: none
+ok seed=13500947314624701414 [seed 13500947314624701414: Commit#2/write#3+6344us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=519610434357774234 [seed 519610434357774234: Commit#3/write#2+0us] kills-in-commit=1/1 final boot: RESUME 4 38 violations: none
+ok seed=6808221873744628734 [seed 6808221873744628734: BootReport#1+7452us Commit#3+0us Tick#28+21907us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=5556758892421544753 [seed 5556758892421544753: Commit#2/write#1+0us spawn+2698123us] kills-in-commit=1/2 final boot: RESUME 101 961 violations: none
+ok seed=15152248037773122106 [seed 15152248037773122106: Commit#3+2612us Commit#1/write#3+23173us BootReport#1+0us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=9157672489388594124 [seed 9157672489388594124: spawn+3342668us Commit#2/write#1+16095us spawn+3337143us] kills-in-commit=1/3 final boot: RESUME 303 2885 violations: none
+ok seed=5200591302419144166 [seed 5200591302419144166: Commit#3+24032us Commit#2/write#3+28785us] kills-in-commit=0/2 final boot: RESUME 9 85 violations: none
+ok seed=9237215992840108066 [seed 9237215992840108066: BootReport#1/write#1+0us spawn+3453734us Commit#2+0us] kills-in-commit=1/3 final boot: RESUME 142 1352 violations: none
+ok seed=2453889251816775438 [seed 2453889251816775438: Tick#26+0us Commit#1+0us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=8760541536853383651 [seed 8760541536853383651: Tick#21+28552us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=974207168397999485 [seed 974207168397999485: Commit#3+20269us Commit#1/write#4+21982us] kills-in-commit=0/2 final boot: RESUME 8 76 violations: none
+ok seed=1925178258877644021 [seed 1925178258877644021: Tick#15+9806us Commit#2+24949us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=8213911972538051359 [seed 8213911972538051359: Tick#25+6496us Commit#2+0us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=3650405528651332175 [seed 3650405528651332175: BootReport#1+7766us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=7264211238888201021 [seed 7264211238888201021: Tick#14+28976us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=6776805104049893609 [seed 6776805104049893609: BootReport#1/write#2+0us Commit#3+18979us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=14763987781095672856 [seed 14763987781095672856: Commit#1/write#4+0us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=3256602761269846266 [seed 3256602761269846266: Commit#2/write#4+20099us Tick#1+0us Commit#1+5992us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=2451530683509567637 [seed 2451530683509567637: Commit#2/write#1+23282us Tick#18+0us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=14252976380118554865 [seed 14252976380118554865: BootReport#1/write#1+4471us Commit#3/write#1+21111us] kills-in-commit=1/2 final boot: RESUME 5 47 violations: none
+ok seed=4304119700861427404 [seed 4304119700861427404: Commit#3+10586us Commit#1+0us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=5661148279354852576 [seed 5661148279354852576: BootReport#1+0us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=17228124187557083267 [seed 17228124187557083267: Commit#2/write#3+22111us] kills-in-commit=1/1 final boot: RESUME 4 38 violations: none
+ok seed=8129286777753070148 [seed 8129286777753070148: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=4559249561233069008 [seed 4559249561233069008: spawn+3881313us BootReport#1/write#2+0us] kills-in-commit=1/2 final boot: RESUME 189 1799 violations: none
+ok seed=1456674150654028853 [seed 1456674150654028853: Commit#1+16480us Commit#3+9428us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=14671416625862319354 [seed 14671416625862319354: spawn+405928us Commit#3+17501us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=17597247527690888868 [seed 17597247527690888868: BootReport#1/write#4+22033us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=10572513091486652156 [seed 10572513091486652156: Commit#1+12950us Tick#16+26698us Commit#3+1907us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=7192599119529719524 [seed 7192599119529719524: Tick#17+1685us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=2745281457072177916 [seed 2745281457072177916: BootReport#1/write#3+0us BootReport#1+21135us Commit#1+14732us] kills-in-commit=0/3 final boot: RESUME 3 28 violations: none
+ok seed=13135426070740499178 [seed 13135426070740499178: Tick#9+29377us Commit#2+8789us Commit#2+0us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=8376721082408691802 [seed 8376721082408691802: BootReport#1/write#1+18667us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=11326980536857131399 [seed 11326980536857131399: Commit#1/write#3+10744us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=1314641635784148963 [seed 1314641635784148963: Commit#2+19884us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=2447000131627041692 [seed 2447000131627041692: Tick#15+0us Commit#2+6967us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=11879088706392714750 [seed 11879088706392714750: Commit#3/write#2+0us] kills-in-commit=1/1 final boot: RESUME 3 28 violations: none
+ok seed=9583147366247041435 [seed 9583147366247041435: Tick#20+18606us Commit#3/write#4+26578us spawn+2979201us] kills-in-commit=1/3 final boot: RESUME 115 1095 violations: none
+ok seed=9140243134192203898 [seed 9140243134192203898: Tick#3+20830us Tick#24+14962us spawn+3472167us] kills-in-commit=1/3 final boot: RESUME 154 1466 violations: none
+ok seed=9741053436054405011 [seed 9741053436054405011: Commit#3+7341us Commit#1+2783us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=4914116808501178730 [seed 4914116808501178730: Commit#1/write#4+19194us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=1364904046358207849 [seed 1364904046358207849: Commit#2/write#1+22694us Tick#5+15445us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=13953910711323261117 [seed 13953910711323261117: BootReport#1/write#2+18183us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=14790398576441624276 [seed 14790398576441624276: spawn+3533540us Tick#17+21711us] kills-in-commit=1/2 final boot: RESUME 155 1476 violations: none
+ok seed=16256083972328696042 [seed 16256083972328696042: spawn+1490746us Commit#1+11147us] kills-in-commit=0/2 final boot: RESUME 28 266 violations: none
+ok seed=6136913048922289270 [seed 6136913048922289270: BootReport#1/write#4+14421us Commit#3+0us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=11717715948708933962 [seed 11717715948708933962: Commit#3+0us spawn+1450095us] kills-in-commit=0/2 final boot: RESUME 25 238 violations: none
+ok seed=3292851102616367820 [seed 3292851102616367820: spawn+3666098us Commit#1+21774us] kills-in-commit=0/2 final boot: RESUME 169 1609 violations: none
+ok seed=14396331880636493934 [seed 14396331880636493934: spawn+2721398us Commit#1/write#3+26507us Tick#1+22089us] kills-in-commit=0/3 final boot: RESUME 118 1123 violations: none
+ok seed=6559371423249476420 [seed 6559371423249476420: spawn+1483683us Tick#16+15082us spawn+3611119us] kills-in-commit=2/3 final boot: RESUME 215 2047 violations: none
+ok seed=326886036963929838 [seed 326886036963929838: Commit#1/write#2+0us BootReport#1/write#4+8128us Commit#1/write#4+824us] kills-in-commit=1/3 final boot: RESUME 7 66 violations: none
+ok seed=12195961479824996914 [seed 12195961479824996914: Commit#3+15864us] kills-in-commit=1/1 final boot: RESUME 3 28 violations: none
+ok seed=15346782006033828556 [seed 15346782006033828556: Tick#24+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=825213265784207548 [seed 825213265784207548: Commit#3/write#4+12848us BootReport#1/write#3+25698us spawn+1990127us] kills-in-commit=1/3 final boot: RESUME 77 733 violations: none
+ok seed=6161696126065407590 [seed 6161696126065407590: spawn+3367928us Tick#11+0us] kills-in-commit=1/2 final boot: RESUME 151 1438 violations: none
+ok seed=13852933975515324060 [seed 13852933975515324060: BootReport#1/write#3+0us] kills-in-commit=1/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=3945896705400483791 [seed 3945896705400483791: Tick#11+12833us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=17788715720882982034 [seed 17788715720882982034: BootReport#1+7561us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=12382355140622195560 [seed 12382355140622195560: Commit#1/write#4+16335us Tick#4+24869us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=6183933864862388513 [seed 6183933864862388513: Tick#16+0us Commit#2+3148us Commit#3/write#1+5897us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=14482097795151792659 [seed 14482097795151792659: BootReport#1+6267us BootReport#1+29270us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=11625353262361927464 [seed 11625353262361927464: Commit#2/write#4+23412us] kills-in-commit=0/1 final boot: RESUME 5 47 violations: none
+ok seed=16107005589911637186 [seed 16107005589911637186: Commit#2/write#1+7683us Commit#1/write#1+29383us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=14533449125748159315 [seed 14533449125748159315: Commit#3+0us Commit#2+4333us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=10593053763877326244 [seed 10593053763877326244: Tick#6+0us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=13014268239103883754 [seed 13014268239103883754: BootReport#1+0us BootReport#1+0us] kills-in-commit=0/2 final boot: NO VALID CHECKPOINT violations: none
+ok seed=3893152062193705181 [seed 3893152062193705181: BootReport#1/write#1+6297us spawn+3586334us] kills-in-commit=0/2 final boot: RESUME 189 1799 violations: none
+ok seed=1457356740094227400 [seed 1457356740094227400: Commit#2+26364us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=8860989741073584597 [seed 8860989741073584597: Commit#2+5922us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=11928536545532723663 [seed 11928536545532723663: Tick#16+0us Commit#1+0us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=4191509674319322671 [seed 4191509674319322671: spawn+249747us Commit#3/write#1+22448us Commit#1+8129us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=7005186690593892637 [seed 7005186690593892637: Commit#3+22559us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=18040210686842002971 [seed 18040210686842002971: Commit#2+25739us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=5325780863807540737 [seed 5325780863807540737: Tick#4+14565us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=8450814655028977123 [seed 8450814655028977123: Commit#2+27063us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=2791335753293852011 [seed 2791335753293852011: Tick#10+1632us Commit#3+17023us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=16050456744550462631 [seed 16050456744550462631: Commit#1/write#2+16970us BootReport#1/write#3+20606us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=13933609467346218722 [seed 13933609467346218722: Tick#1+29550us BootReport#1/write#3+29305us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=16660026739044477854 [seed 16660026739044477854: Commit#1+8747us Tick#5+25712us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=12804415875273836217 [seed 12804415875273836217: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=8214622251570651162 [seed 8214622251570651162: Commit#3+0us Commit#3/write#2+8344us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=13576520745541463498 [seed 13576520745541463498: Commit#1+13014us Tick#28+3323us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=10564694387183952710 [seed 10564694387183952710: Commit#2+21757us Tick#18+2883us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=7915886850312265520 [seed 7915886850312265520: BootReport#1/write#4+11350us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=16582607517718059975 [seed 16582607517718059975: Commit#3+19330us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=2281498001414618193 [seed 2281498001414618193: Commit#3/write#1+5952us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=3031685799497950739 [seed 3031685799497950739: BootReport#1/write#2+19923us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=17029634586701937634 [seed 17029634586701937634: BootReport#1+24761us Tick#20+11776us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=8221265397656006671 [seed 8221265397656006671: Commit#2/write#2+29335us BootReport#1+0us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=9447557811252139647 [seed 9447557811252139647: Commit#2/write#1+0us BootReport#1+2954us] kills-in-commit=1/2 final boot: RESUME 2 19 violations: none
+ok seed=15518052635625031290 [seed 15518052635625031290: BootReport#1+4858us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=1570649554987602487 [seed 1570649554987602487: Commit#1+4849us Commit#1+5060us BootReport#1+5863us] kills-in-commit=0/3 final boot: RESUME 2 19 violations: none
+ok seed=14350055271774406362 [seed 14350055271774406362: Commit#1/write#3+0us Commit#2/write#3+6038us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=950712460040411340 [seed 950712460040411340: Commit#1+22116us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=6613824526143789978 [seed 6613824526143789978: Commit#3/write#3+0us Commit#1/write#2+28567us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=1301926102820159812 [seed 1301926102820159812: Commit#1+14591us BootReport#1/write#3+305us Tick#3+14693us] kills-in-commit=1/3 final boot: RESUME 3 28 violations: none
+ok seed=15378382132421351860 [seed 15378382132421351860: Tick#11+13229us Tick#14+22639us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=16831901716224479953 [seed 16831901716224479953: Commit#1+16724us Tick#26+0us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=5343168671903212762 [seed 5343168671903212762: BootReport#1+9696us Commit#1+493us Tick#20+12679us] kills-in-commit=1/3 final boot: RESUME 4 38 violations: none
+ok seed=9872497466205069904 [seed 9872497466205069904: Commit#3+29292us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=6873589593387699933 [seed 6873589593387699933: Commit#2/write#2+8458us BootReport#1/write#4+21020us BootReport#1/write#3+19089us] kills-in-commit=1/3 final boot: RESUME 8 76 violations: none
+ok seed=16374362702254582249 [seed 16374362702254582249: Commit#2+5627us Tick#9+6436us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=9691540457472616813 [seed 9691540457472616813: Commit#3/write#3+6063us BootReport#1/write#1+0us Commit#3/write#1+7567us] kills-in-commit=1/3 final boot: RESUME 8 76 violations: none
+ok seed=15110230025281562486 [seed 15110230025281562486: BootReport#1/write#4+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=12920666221501904629 [seed 12920666221501904629: Commit#2+2483us Commit#3+15791us] kills-in-commit=1/2 final boot: RESUME 5 47 violations: none
+ok seed=192046637697875889 [seed 192046637697875889: Commit#2/write#4+0us Tick#16+4218us Tick#30+3889us] kills-in-commit=3/3 final boot: RESUME 7 66 violations: none
+ok seed=10032548548935613662 [seed 10032548548935613662: Commit#3+20151us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=15258811768973817529 [seed 15258811768973817529: Commit#1+17813us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=8119458670028741512 [seed 8119458670028741512: Commit#3+15789us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=7677140368674067088 [seed 7677140368674067088: BootReport#1/write#4+28618us Commit#1/write#1+19269us Commit#2/write#3+0us] kills-in-commit=0/3 final boot: RESUME 9 85 violations: none
+ok seed=7018652759875315373 [seed 7018652759875315373: BootReport#1+865us Tick#14+161us spawn+1830553us] kills-in-commit=0/3 final boot: RESUME 63 599 violations: none
+ok seed=19234239704612611 [seed 19234239704612611: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=6778155218082407043 [seed 6778155218082407043: Commit#3/write#3+2368us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=16919935321713788023 [seed 16919935321713788023: spawn+2046229us] kills-in-commit=1/1 final boot: RESUME 70 666 violations: none
+ok seed=3612749676491641088 [seed 3612749676491641088: Tick#22+29423us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=11047526681224935197 [seed 11047526681224935197: Tick#23+0us Commit#1/write#3+10194us Tick#16+0us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=11029097202302265853 [seed 11029097202302265853: Tick#14+16424us Commit#2+0us Commit#1+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=1751071065609846169 [seed 1751071065609846169: Commit#2+26500us Commit#2/write#2+0us Commit#1+0us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=14727578112100156614 [seed 14727578112100156614: BootReport#1+27413us Commit#2/write#4+901us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=4423407359276648169 [seed 4423407359276648169: BootReport#1/write#3+22259us Commit#1/write#3+3282us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=5631415073099130267 [seed 5631415073099130267: Commit#2+7009us BootReport#1+7128us Commit#3+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=16368470965061258453 [seed 16368470965061258453: BootReport#1/write#4+505us Tick#16+10095us Tick#28+16925us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=8476853813636228286 [seed 8476853813636228286: Tick#13+10928us Tick#18+18786us Commit#1/write#3+0us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=8031295642384110942 [seed 8031295642384110942: Commit#1/write#2+10904us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=17761299480308183969 [seed 17761299480308183969: Tick#3+26309us Commit#2+20834us Tick#15+0us] kills-in-commit=1/3 final boot: RESUME 5 47 violations: none
+ok seed=4575410977808400726 [seed 4575410977808400726: spawn+148615us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=1786608431967807095 [seed 1786608431967807095: Commit#3/write#2+0us] kills-in-commit=1/1 final boot: RESUME 4 38 violations: none
+ok seed=2222103711669787114 [seed 2222103711669787114: Commit#2+5320us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=1413240584342156059 [seed 1413240584342156059: Commit#3/write#2+3816us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=11084049314632394485 [seed 11084049314632394485: BootReport#1/write#1+18245us Commit#1+19659us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=14754943457409827831 [seed 14754943457409827831: Tick#23+24334us BootReport#1+2196us BootReport#1+0us] kills-in-commit=1/3 final boot: RESUME 4 38 violations: none
+ok seed=12271922534276534421 [seed 12271922534276534421: Commit#1+14312us Commit#1/write#2+15551us Tick#3+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=6868148138247666136 [seed 6868148138247666136: BootReport#1+8424us BootReport#1/write#3+12581us Commit#3/write#1+14465us] kills-in-commit=2/3 final boot: RESUME 5 47 violations: none
+ok seed=2812584762961929295 [seed 2812584762961929295: BootReport#1+10278us Commit#3+0us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=1620206570595498878 [seed 1620206570595498878: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=4509686060881673777 [seed 4509686060881673777: BootReport#1+20552us BootReport#1+8414us Commit#1+0us] kills-in-commit=1/3 final boot: RESUME 1 9 violations: none
+ok seed=7960941835807665821 [seed 7960941835807665821: BootReport#1/write#3+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=7827188089280882822 [seed 7827188089280882822: Tick#15+7642us Tick#27+6885us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=15214517302842710247 [seed 15214517302842710247: Tick#29+0us Commit#2+14479us Tick#12+0us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=10684546984843164297 [seed 10684546984843164297: Commit#3/write#3+29881us] kills-in-commit=1/1 final boot: RESUME 6 57 violations: none
+ok seed=8548762814520748548 [seed 8548762814520748548: BootReport#1+17241us Commit#1/write#4+9265us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=4445522012493273678 [seed 4445522012493273678: BootReport#1/write#3+17676us Commit#2/write#4+16631us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=2367649191289485699 [seed 2367649191289485699: Commit#3/write#3+13107us Commit#3/write#4+6246us] kills-in-commit=0/2 final boot: RESUME 10 95 violations: none
+ok seed=4116967449871937847 [seed 4116967449871937847: Commit#1+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=4261021026121613663 [seed 4261021026121613663: Tick#13+0us Commit#3+788us BootReport#1/write#1+29636us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=17308872237491315629 [seed 17308872237491315629: Commit#2/write#2+10232us Commit#1/write#3+21588us spawn+2449086us] kills-in-commit=0/3 final boot: RESUME 92 876 violations: none
+ok seed=14655401493191298582 [seed 14655401493191298582: Commit#1/write#4+17985us Commit#3/write#1+0us Commit#1+27471us] kills-in-commit=1/3 final boot: RESUME 8 76 violations: none
+ok seed=16839078843874895303 [seed 16839078843874895303: BootReport#1+13180us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=7760448730684833117 [seed 7760448730684833117: Commit#2/write#1+24083us spawn+973781us Commit#2/write#1+13808us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=12154763482192646178 [seed 12154763482192646178: BootReport#1/write#1+20264us BootReport#1/write#3+26240us Commit#3+0us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=5568228445909281732 [seed 5568228445909281732: Commit#2+29311us Commit#3/write#3+6039us Commit#1+20721us] kills-in-commit=1/3 final boot: RESUME 10 95 violations: none
+ok seed=8309863246584357828 [seed 8309863246584357828: Commit#2+10427us Commit#3/write#4+0us] kills-in-commit=1/2 final boot: RESUME 6 57 violations: none
+ok seed=15199104805269308897 [seed 15199104805269308897: Tick#23+6419us BootReport#1+0us] kills-in-commit=1/2 final boot: RESUME 2 19 violations: none
+ok seed=12000381753547045751 [seed 12000381753547045751: Tick#1+25833us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=11941845526743757665 [seed 11941845526743757665: Commit#2/write#1+13462us spawn+3284729us] kills-in-commit=1/2 final boot: RESUME 160 1523 violations: none
+ok seed=8191815308236570629 [seed 8191815308236570629: Commit#3/write#2+7530us Commit#3/write#3+0us BootReport#1/write#1+20338us] kills-in-commit=0/3 final boot: RESUME 10 95 violations: none
+ok seed=5903741985056876125 [seed 5903741985056876125: Tick#23+4282us Commit#2+3036us Commit#1+11262us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=14089775448415017860 [seed 14089775448415017860: Tick#29+2499us Tick#8+0us Commit#3+0us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=584244536003420726 [seed 584244536003420726: Commit#3/write#1+0us Commit#2+8321us BootReport#1+23453us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=7408526691646398171 [seed 7408526691646398171: BootReport#1+23093us Commit#2/write#4+19502us Commit#2+22558us] kills-in-commit=2/3 final boot: RESUME 9 85 violations: none
+ok seed=3671098776561450001 [seed 3671098776561450001: Commit#3/write#3+28652us Tick#15+16290us Commit#2+657us] kills-in-commit=0/3 final boot: RESUME 9 85 violations: none
+ok seed=6161635206969433841 [seed 6161635206969433841: Commit#3+0us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=5474428443366054301 [seed 5474428443366054301: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=11738439197969325283 [seed 11738439197969325283: Commit#1+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=15642754093486913493 [seed 15642754093486913493: Commit#3+0us Commit#1+24979us Tick#19+16075us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=15345779056821773749 [seed 15345779056821773749: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=7717724702664248689 [seed 7717724702664248689: Tick#10+9740us Commit#1+0us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=16632382403110730695 [seed 16632382403110730695: Commit#2+0us Commit#3/write#1+7538us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=16538962599565591173 [seed 16538962599565591173: Commit#2+0us Commit#3+24155us Commit#3/write#3+22849us] kills-in-commit=0/3 final boot: RESUME 12 114 violations: none
+ok seed=17352193316660780464 [seed 17352193316660780464: Commit#2/write#2+0us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=1913608545716586003 [seed 1913608545716586003: BootReport#1+23667us Tick#27+25044us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=9777639257419896962 [seed 9777639257419896962: Commit#3/write#4+13852us Commit#2+0us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=7186945688852565051 [seed 7186945688852565051: Commit#2/write#2+4786us Tick#17+0us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=8499951372692019398 [seed 8499951372692019398: Tick#27+0us Commit#1+11125us Commit#2+12137us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=7457041093043878894 [seed 7457041093043878894: Commit#2/write#2+26612us Commit#2+5025us BootReport#1/write#1+10587us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=5299361728232161720 [seed 5299361728232161720: BootReport#1/write#4+0us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=17641782334625986214 [seed 17641782334625986214: Tick#5+0us Commit#1/write#1+0us Commit#2+3922us] kills-in-commit=1/3 final boot: RESUME 3 28 violations: none
+ok seed=10084626276815129342 [seed 10084626276815129342: Commit#3+13248us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=5494278292320354091 [seed 5494278292320354091: Commit#3/write#3+8916us Commit#3+23752us BootReport#1/write#3+6115us] kills-in-commit=1/3 final boot: RESUME 9 85 violations: none
+ok seed=3332496528458001009 [seed 3332496528458001009: Commit#3/write#3+8697us Commit#3/write#2+0us] kills-in-commit=1/2 final boot: RESUME 7 66 violations: none
+ok seed=5029193242229992676 [seed 5029193242229992676: spawn+2194868us Commit#1/write#3+15483us] kills-in-commit=0/2 final boot: RESUME 88 838 violations: none
+ok seed=13311065197760138286 [seed 13311065197760138286: Commit#2/write#2+2515us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=9470819145152410236 [seed 9470819145152410236: BootReport#1+29322us Tick#4+10342us] kills-in-commit=2/2 final boot: RESUME 1 9 violations: none
+ok seed=4458181665408742316 [seed 4458181665408742316: Tick#14+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=9153662544880669611 [seed 9153662544880669611: Tick#15+13852us Tick#9+22256us Commit#2/write#3+24090us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=7806601142657472734 [seed 7806601142657472734: Commit#3+16083us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=14423618952684400734 [seed 14423618952684400734: Commit#2+12879us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=7020724998849695551 [seed 7020724998849695551: Commit#2/write#3+0us Commit#2+9797us Commit#1+27840us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=2357049973380746939 [seed 2357049973380746939: BootReport#1+13888us Commit#2+29376us] kills-in-commit=2/2 final boot: RESUME 3 28 violations: none
+ok seed=17585337786256905143 [seed 17585337786256905143: Commit#2+9339us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=16072620255985954033 [seed 16072620255985954033: spawn+763936us Commit#2/write#4+9189us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=8552580865177264884 [seed 8552580865177264884: Commit#1/write#3+18022us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=12417806216081339570 [seed 12417806216081339570: BootReport#1/write#4+9920us Commit#2+25225us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=5972742397496191023 [seed 5972742397496191023: Commit#2+20920us Commit#3+23286us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=5303946921706826449 [seed 5303946921706826449: Commit#2+23059us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=13802851964127326743 [seed 13802851964127326743: Commit#3+0us BootReport#1/write#3+0us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=8002091443988446720 [seed 8002091443988446720: BootReport#1+0us Tick#13+20660us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=6575129237064214450 [seed 6575129237064214450: Commit#2+471us BootReport#1+0us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=7146696607664297730 [seed 7146696607664297730: BootReport#1/write#1+26348us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=8476772807706532674 [seed 8476772807706532674: Commit#2+18911us Commit#2+27034us BootReport#1/write#1+8962us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=12272319489243829650 [seed 12272319489243829650: Commit#2/write#3+29086us Commit#2+19426us] kills-in-commit=1/2 final boot: RESUME 7 66 violations: none
+ok seed=8587864900732655784 [seed 8587864900732655784: spawn+10653us Commit#3+8473us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=13681443298852131876 [seed 13681443298852131876: Commit#3+23503us Commit#1+14512us] kills-in-commit=1/2 final boot: RESUME 5 47 violations: none
+ok seed=5298114400845828008 [seed 5298114400845828008: Tick#14+417us Commit#1+4290us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=2107755872315345689 [seed 2107755872315345689: Commit#3/write#1+0us Commit#3+0us Commit#2+7016us] kills-in-commit=1/3 final boot: RESUME 8 76 violations: none
+ok seed=9622700932955821910 [seed 9622700932955821910: Tick#17+13250us BootReport#1/write#3+0us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=12956566179523487488 [seed 12956566179523487488: spawn+1056122us Commit#1/write#3+0us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=5199312945555372645 [seed 5199312945555372645: Commit#2/write#4+11706us] kills-in-commit=1/1 final boot: RESUME 4 38 violations: none
+ok seed=12105100396030296640 [seed 12105100396030296640: spawn+3070346us BootReport#1+17707us Commit#3+5699us] kills-in-commit=1/3 final boot: RESUME 126 1199 violations: none
+ok seed=7121907891438937912 [seed 7121907891438937912: Commit#1+26257us spawn+2923920us spawn+2550462us] kills-in-commit=2/3 final boot: RESUME 233 2219 violations: none
+ok seed=5219388868824540871 [seed 5219388868824540871: BootReport#1/write#3+9440us BootReport#1+0us BootReport#1/write#3+1705us] kills-in-commit=0/3 final boot: RESUME 2 19 violations: none
+ok seed=16221107307536306655 [seed 16221107307536306655: Commit#2+5111us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=13901756499532226049 [seed 13901756499532226049: Commit#3+3096us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=14564753479705201642 [seed 14564753479705201642: Commit#3/write#2+23853us] kills-in-commit=0/1 final boot: RESUME 5 47 violations: none
+ok seed=14425305712638466496 [seed 14425305712638466496: spawn+2669086us spawn+582041us] kills-in-commit=0/2 final boot: RESUME 95 904 violations: none
+ok seed=7948617329549341624 [seed 7948617329549341624: Commit#2+0us Commit#2+0us Commit#2+474us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=11027967795095212309 [seed 11027967795095212309: Commit#2/write#3+6532us Commit#3+29086us Commit#2+0us] kills-in-commit=0/3 final boot: RESUME 9 85 violations: none
+ok seed=18136113871385313514 [seed 18136113871385313514: Tick#8+21773us Commit#2+19692us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=3392157792708267682 [seed 3392157792708267682: BootReport#1+14124us BootReport#1+20089us spawn+2176114us] kills-in-commit=1/3 final boot: RESUME 68 647 violations: none
+ok seed=15854795818821895701 [seed 15854795818821895701: Commit#3+0us Commit#3+10504us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=14073011092871659284 [seed 14073011092871659284: Tick#2+0us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=4130437191938384097 [seed 4130437191938384097: Tick#19+0us Commit#3/write#2+0us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=9939413248159284975 [seed 9939413248159284975: Tick#13+2715us Commit#1+0us Commit#3+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=11861100204940833475 [seed 11861100204940833475: BootReport#1/write#3+2498us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=5495394094709629577 [seed 5495394094709629577: BootReport#1+0us spawn+2540800us] kills-in-commit=0/2 final boot: RESUME 87 828 violations: none
+ok seed=9166630471081890773 [seed 9166630471081890773: Commit#3+0us BootReport#1/write#1+4926us Tick#25+4500us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=536796884507067753 [seed 536796884507067753: BootReport#1/write#3+0us Commit#1/write#1+15338us Commit#2+19240us] kills-in-commit=1/3 final boot: RESUME 7 66 violations: none
+ok seed=11382800856437036400 [seed 11382800856437036400: Commit#1+16286us Commit#2/write#1+23046us] kills-in-commit=2/2 final boot: RESUME 4 38 violations: none
+ok seed=1708597885881375985 [seed 1708597885881375985: Tick#29+8903us] kills-in-commit=1/1 final boot: RESUME 4 38 violations: none
+ok seed=11829107749359597503 [seed 11829107749359597503: BootReport#1/write#3+0us Commit#2/write#2+19414us Commit#1/write#3+14661us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=8491635009293099731 [seed 8491635009293099731: Tick#9+0us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=1810368422126397274 [seed 1810368422126397274: Commit#3+28046us BootReport#1/write#1+0us spawn+3086950us] kills-in-commit=1/3 final boot: RESUME 105 999 violations: none
+ok seed=4728191388480261654 [seed 4728191388480261654: Commit#3/write#2+7626us BootReport#1/write#3+0us Commit#1/write#4+27062us] kills-in-commit=1/3 final boot: RESUME 8 76 violations: none
+ok seed=7876061244773500092 [seed 7876061244773500092: Commit#1+0us Commit#1+18124us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=7626545253446499032 [seed 7626545253446499032: Commit#1+24599us Commit#2+20104us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=16208560501135277005 [seed 16208560501135277005: spawn+3181621us Commit#3/write#3+23418us] kills-in-commit=0/2 final boot: RESUME 119 1133 violations: none
+ok seed=6722981691056349165 [seed 6722981691056349165: Tick#12+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=13166190000252902170 [seed 13166190000252902170: Tick#10+17164us Commit#3+28886us] kills-in-commit=1/2 final boot: RESUME 6 57 violations: none
+ok seed=2608030975018707158 [seed 2608030975018707158: Commit#1+28us BootReport#1+0us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=15988178630657294956 [seed 15988178630657294956: Tick#4+28454us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=10789155385960180672 [seed 10789155385960180672: Commit#1+1748us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=7341271647292477929 [seed 7341271647292477929: Commit#3+0us Commit#2/write#3+0us BootReport#1/write#3+11919us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=884484390755907152 [seed 884484390755907152: Tick#26+14907us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=16785988813932950458 [seed 16785988813932950458: Commit#3+23547us BootReport#1/write#3+0us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=16481526581886146762 [seed 16481526581886146762: Tick#15+25260us BootReport#1/write#1+10521us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=6394595877943105355 [seed 6394595877943105355: spawn+2949570us Commit#1/write#1+20897us BootReport#1+25233us] kills-in-commit=0/3 final boot: RESUME 107 1019 violations: none
+ok seed=4844526337765454243 [seed 4844526337765454243: Commit#2/write#3+20784us Commit#3+17503us Tick#8+13138us] kills-in-commit=1/3 final boot: RESUME 8 76 violations: none
+ok seed=4315996339266688595 [seed 4315996339266688595: spawn+2937165us Commit#1/write#2+25684us] kills-in-commit=1/2 final boot: RESUME 109 1038 violations: none
+ok seed=13461707008568522845 [seed 13461707008568522845: Tick#7+14562us Tick#10+27503us BootReport#1/write#1+11825us] kills-in-commit=0/3 final boot: RESUME 3 28 violations: none
+ok seed=2745150460497167428 [seed 2745150460497167428: Tick#21+0us spawn+2717481us] kills-in-commit=0/2 final boot: RESUME 100 952 violations: none
+ok seed=18295628061179627153 [seed 18295628061179627153: Commit#1+3833us Commit#1/write#3+2860us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=7363787244929156220 [seed 7363787244929156220: Commit#1+74us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=747935437834467188 [seed 747935437834467188: Commit#2+1057us Tick#12+7532us Tick#5+13261us] kills-in-commit=0/3 final boot: RESUME 4 38 violations: none
+ok seed=17225376123497708111 [seed 17225376123497708111: Commit#2/write#2+0us Commit#1+0us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=13749088167952082533 [seed 13749088167952082533: Commit#1+12933us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=9659501694166827180 [seed 9659501694166827180: Tick#4+5175us BootReport#1/write#2+14191us] kills-in-commit=2/2 final boot: RESUME 1 9 violations: none
+ok seed=2777579869542824339 [seed 2777579869542824339: BootReport#1+0us BootReport#1+0us] kills-in-commit=0/2 final boot: NO VALID CHECKPOINT violations: none
+ok seed=7274072986819871368 [seed 7274072986819871368: Commit#1+633us Commit#2+5508us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=10546957870503676383 [seed 10546957870503676383: Commit#3/write#4+8951us Tick#15+23482us BootReport#1/write#2+29366us] kills-in-commit=0/3 final boot: RESUME 10 95 violations: none
+ok seed=11304371819401404015 [seed 11304371819401404015: Tick#19+0us Commit#2+535us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=17373669889629954299 [seed 17373669889629954299: BootReport#1+17721us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=8990787005424249938 [seed 8990787005424249938: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=12328186813532098087 [seed 12328186813532098087: spawn+1407380us] kills-in-commit=0/1 final boot: RESUME 18 171 violations: none
+ok seed=3043429221483755141 [seed 3043429221483755141: Commit#2/write#1+0us spawn+2093252us BootReport#1/write#1+15457us] kills-in-commit=1/3 final boot: RESUME 60 571 violations: none
+ok seed=13648185728802586348 [seed 13648185728802586348: Commit#2+0us BootReport#1/write#2+0us] kills-in-commit=1/2 final boot: RESUME 2 19 violations: none
+ok seed=3067798383058450857 [seed 3067798383058450857: Commit#2/write#1+22247us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=15176334284144974470 [seed 15176334284144974470: BootReport#1/write#1+19125us Commit#1+17865us Commit#3/write#1+12407us] kills-in-commit=2/3 final boot: RESUME 6 57 violations: none
+ok seed=13363509235484258148 [seed 13363509235484258148: Commit#3/write#1+17900us Commit#1/write#1+0us] kills-in-commit=2/2 final boot: RESUME 6 57 violations: none
+ok seed=6410616274680876358 [seed 6410616274680876358: Commit#1/write#3+0us Tick#2+0us spawn+3866956us] kills-in-commit=0/3 final boot: RESUME 178 1695 violations: none
+ok seed=2587812173115404342 [seed 2587812173115404342: BootReport#1+14617us Commit#1/write#1+0us Tick#11+14207us] kills-in-commit=1/3 final boot: RESUME 3 28 violations: none
+ok seed=17533863925577130902 [seed 17533863925577130902: Commit#1+29606us Commit#2+977us Commit#3/write#1+0us] kills-in-commit=1/3 final boot: RESUME 7 66 violations: none
+ok seed=10702423891538369419 [seed 10702423891538369419: BootReport#1/write#2+28777us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=11345138433169173845 [seed 11345138433169173845: spawn+2015752us Commit#2/write#2+21312us] kills-in-commit=0/2 final boot: RESUME 55 523 violations: none
+ok seed=8298137285695342884 [seed 8298137285695342884: Tick#28+10414us spawn+1699082us] kills-in-commit=0/2 final boot: RESUME 58 552 violations: none
+ok seed=9233073011006945952 [seed 9233073011006945952: Commit#2/write#2+0us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=5732086536245034568 [seed 5732086536245034568: Commit#3/write#4+2908us] kills-in-commit=0/1 final boot: RESUME 5 47 violations: none
+ok seed=14689154141082900850 [seed 14689154141082900850: Tick#25+6992us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=7344245395552282497 [seed 7344245395552282497: Commit#2/write#4+0us Commit#2+16940us] kills-in-commit=1/2 final boot: RESUME 6 57 violations: none
+ok seed=1839607257993952857 [seed 1839607257993952857: Commit#2+12477us Commit#1+16935us Commit#1+27976us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=3591764328792237352 [seed 3591764328792237352: Commit#1/write#4+0us Commit#3+0us] kills-in-commit=1/2 final boot: RESUME 5 47 violations: none
+ok seed=925756351496519052 [seed 925756351496519052: Tick#25+28397us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=12491305302006838605 [seed 12491305302006838605: BootReport#1+6252us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=11144687433946496345 [seed 11144687433946496345: Commit#1+29739us Commit#1+18027us Commit#1+27189us] kills-in-commit=2/3 final boot: RESUME 5 47 violations: none
+ok seed=16272974794564326255 [seed 16272974794564326255: BootReport#1/write#1+18565us Tick#25+21633us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=6767862384147250780 [seed 6767862384147250780: Commit#3+0us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=16124332345462718945 [seed 16124332345462718945: Commit#3+9718us Commit#2/write#3+27519us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=15123718560668809267 [seed 15123718560668809267: Commit#2/write#1+7187us Commit#3/write#3+22230us] kills-in-commit=0/2 final boot: RESUME 9 85 violations: none
+ok seed=9000533575973007097 [seed 9000533575973007097: BootReport#1/write#4+0us Tick#24+16899us Tick#26+15301us] kills-in-commit=1/3 final boot: RESUME 7 66 violations: none
+ok seed=1129619945678230395 [seed 1129619945678230395: Commit#1+10676us Commit#3+24469us Commit#2/write#1+21388us] kills-in-commit=0/3 final boot: RESUME 9 85 violations: none
+ok seed=6622155519675490300 [seed 6622155519675490300: spawn+2208668us Commit#3+2654us Tick#29+12741us] kills-in-commit=0/3 final boot: RESUME 83 790 violations: none
+ok seed=11778909945047494198 [seed 11778909945047494198: spawn+3592571us] kills-in-commit=0/1 final boot: RESUME 186 1771 violations: none
+ok seed=12135186202534642388 [seed 12135186202534642388: Commit#1+27807us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=13178663012614254601 [seed 13178663012614254601: Commit#3+20508us Tick#30+0us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=4785543142834309164 [seed 4785543142834309164: Tick#1+28102us Commit#3/write#4+0us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=2784306297641659300 [seed 2784306297641659300: Tick#7+0us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=3297798855530284421 [seed 3297798855530284421: Tick#4+0us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=11351837176372124769 [seed 11351837176372124769: Commit#3+12874us Tick#7+6032us BootReport#1/write#4+0us] kills-in-commit=1/3 final boot: RESUME 5 47 violations: none
+ok seed=3131022329300609107 [seed 3131022329300609107: Commit#3+0us Tick#19+0us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=7022706128951588941 [seed 7022706128951588941: Commit#2+17853us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=1815098045941064472 [seed 1815098045941064472: Commit#1+0us Commit#2+6215us BootReport#1/write#1+24633us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=8209376570295717898 [seed 8209376570295717898: Commit#2+0us Commit#1/write#3+0us spawn+3970514us] kills-in-commit=1/3 final boot: RESUME 201 1914 violations: none
+ok seed=13290381979070107212 [seed 13290381979070107212: BootReport#1+18956us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=13464317290029896180 [seed 13464317290029896180: spawn+3671485us] kills-in-commit=0/1 final boot: RESUME 142 1352 violations: none
+ok seed=4862632975398324180 [seed 4862632975398324180: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=1743569524254367873 [seed 1743569524254367873: Commit#3+14697us spawn+2202148us] kills-in-commit=2/2 final boot: RESUME 88 838 violations: none
+ok seed=14388347534619280158 [seed 14388347534619280158: BootReport#1/write#4+0us BootReport#1+0us] kills-in-commit=1/2 final boot: RESUME 1 9 violations: none
+ok seed=5111802619700102979 [seed 5111802619700102979: Commit#1+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=6686509270891133533 [seed 6686509270891133533: Commit#1+0us Commit#1+17887us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=2768357829805812325 [seed 2768357829805812325: Commit#1/write#3+2722us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=1097867898832495200 [seed 1097867898832495200: Commit#1+12754us Commit#1/write#4+0us Tick#4+0us] kills-in-commit=1/3 final boot: RESUME 3 28 violations: none
+ok seed=18434428971488927365 [seed 18434428971488927365: spawn+1128922us Commit#2+18342us BootReport#1/write#4+21989us] kills-in-commit=1/3 final boot: RESUME 12 114 violations: none
+ok seed=16691389092049452053 [seed 16691389092049452053: Commit#1+29084us Commit#3+0us Tick#27+18395us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=18254293577359683834 [seed 18254293577359683834: BootReport#1/write#1+13939us Tick#10+27109us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=4838518796375531106 [seed 4838518796375531106: Tick#15+15948us Commit#3+7707us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=10696849783678136196 [seed 10696849783678136196: Tick#2+23442us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=8460549777985976111 [seed 8460549777985976111: Commit#2+0us Commit#2/write#4+18217us] kills-in-commit=1/2 final boot: RESUME 6 57 violations: none
+ok seed=17899422655871980771 [seed 17899422655871980771: BootReport#1/write#3+8117us spawn+1116012us] kills-in-commit=1/2 final boot: RESUME 7 66 violations: none
+ok seed=18196035610940225868 [seed 18196035610940225868: BootReport#1/write#4+10221us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=1959382794762715330 [seed 1959382794762715330: spawn+2638356us] kills-in-commit=0/1 final boot: RESUME 89 847 violations: none
+ok seed=3232157648517038409 [seed 3232157648517038409: BootReport#1+19048us Commit#1+0us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=11098026363171552060 [seed 11098026363171552060: BootReport#1/write#1+16916us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=13482445308631777666 [seed 13482445308631777666: Commit#3+5361us Commit#1/write#4+9460us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=12891897350696431139 [seed 12891897350696431139: Commit#1+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=12521774005081172923 [seed 12521774005081172923: Tick#14+18947us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=2013651702510961043 [seed 2013651702510961043: Commit#2+17165us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=451592691350190169 [seed 451592691350190169: BootReport#1+24824us BootReport#1/write#4+17357us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=11845150324311223343 [seed 11845150324311223343: Tick#24+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=8044397629018336662 [seed 8044397629018336662: Commit#2+4788us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=10704201659686788078 [seed 10704201659686788078: Tick#17+938us spawn+3114851us] kills-in-commit=0/2 final boot: RESUME 144 1371 violations: none
+ok seed=4649175086038784407 [seed 4649175086038784407: BootReport#1/write#2+7963us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=12497605603076149392 [seed 12497605603076149392: Tick#3+28012us BootReport#1+3676us Commit#1/write#1+15121us] kills-in-commit=0/3 final boot: RESUME 4 38 violations: none
+ok seed=8889799299236042092 [seed 8889799299236042092: spawn+3618266us Commit#2/write#4+11966us] kills-in-commit=0/2 final boot: RESUME 153 1457 violations: none
+ok seed=12427997886842774372 [seed 12427997886842774372: BootReport#1+25071us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=2068690326620686597 [seed 2068690326620686597: Tick#15+13349us BootReport#1/write#1+20944us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=10189403571323383959 [seed 10189403571323383959: Tick#19+3951us Commit#1+781us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=16334765232582434812 [seed 16334765232582434812: spawn+3728061us BootReport#1/write#3+0us Tick#11+21519us] kills-in-commit=1/3 final boot: RESUME 150 1428 violations: none
+ok seed=2455014635348714937 [seed 2455014635348714937: Commit#1/write#1+1025us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=8933855442781734536 [seed 8933855442781734536: Tick#19+7217us Tick#15+0us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=923325291677965291 [seed 923325291677965291: Tick#5+28263us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=3405770554344005275 [seed 3405770554344005275: Commit#3/write#3+26281us BootReport#1+27457us Commit#3+3183us] kills-in-commit=1/3 final boot: RESUME 7 66 violations: none
+ok seed=1671040158287489071 [seed 1671040158287489071: Commit#2+26642us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=14354794602629147435 [seed 14354794602629147435: Tick#12+10289us Commit#2+26161us Commit#2+18470us] kills-in-commit=1/3 final boot: RESUME 8 76 violations: none
+ok seed=7587689574244842058 [seed 7587689574244842058: Tick#4+25558us Commit#2+18334us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=13206438414668921579 [seed 13206438414668921579: Commit#3/write#1+28548us BootReport#1+18527us Commit#3+4526us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=5151215259290490298 [seed 5151215259290490298: Tick#8+0us BootReport#1/write#4+0us Tick#26+0us] kills-in-commit=1/3 final boot: RESUME 2 19 violations: none
+ok seed=4732084248562874005 [seed 4732084248562874005: spawn+3383989us] kills-in-commit=1/1 final boot: RESUME 130 1238 violations: none
+ok seed=10863008667117849051 [seed 10863008667117849051: Tick#1+15232us BootReport#1+11123us spawn+1071082us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=16645927782465146645 [seed 16645927782465146645: Tick#4+10073us BootReport#1/write#3+11717us Commit#2+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=12504231469040036817 [seed 12504231469040036817: Commit#3+12579us BootReport#1/write#4+0us] kills-in-commit=1/2 final boot: RESUME 5 47 violations: none
+ok seed=3079059504552807948 [seed 3079059504552807948: Commit#3+28792us] kills-in-commit=0/1 final boot: RESUME 5 47 violations: none
+ok seed=13759811953745710360 [seed 13759811953745710360: Tick#23+5964us BootReport#1/write#2+29452us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=17877958072901679282 [seed 17877958072901679282: Commit#1/write#4+4373us BootReport#1+16672us Commit#2+8526us] kills-in-commit=1/3 final boot: RESUME 4 38 violations: none
+ok seed=11668562794858652852 [seed 11668562794858652852: Tick#30+18918us Commit#3+0us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=2698991633877445318 [seed 2698991633877445318: Tick#24+11717us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=15154548617763983322 [seed 15154548617763983322: Tick#1+9124us BootReport#1/write#2+0us Tick#9+4458us] kills-in-commit=2/3 final boot: RESUME 1 9 violations: none
+ok seed=17409873940595867742 [seed 17409873940595867742: BootReport#1+9378us Commit#1+0us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=13387947171100350569 [seed 13387947171100350569: Commit#2+9614us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=5710337356535147073 [seed 5710337356535147073: BootReport#1/write#4+5735us Commit#2/write#3+5921us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=7441702610878234362 [seed 7441702610878234362: BootReport#1/write#2+0us Commit#2+620us] kills-in-commit=1/2 final boot: RESUME 2 19 violations: none
+ok seed=13023727758440810917 [seed 13023727758440810917: spawn+1001840us Tick#30+0us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=4903325469731598260 [seed 4903325469731598260: Tick#8+21441us Tick#1+22453us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=10271705520853183464 [seed 10271705520853183464: BootReport#1+0us Commit#2/write#2+0us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=3696402695868810830 [seed 3696402695868810830: spawn+3160954us] kills-in-commit=0/1 final boot: RESUME 119 1133 violations: none
+ok seed=16902556184364466574 [seed 16902556184364466574: Commit#2/write#1+0us spawn+3499546us] kills-in-commit=1/2 final boot: RESUME 147 1399 violations: none
+ok seed=3497853259127127556 [seed 3497853259127127556: Commit#1+18142us Commit#1/write#4+18760us Commit#2+0us] kills-in-commit=2/3 final boot: RESUME 7 66 violations: none
+ok seed=3844025525849535547 [seed 3844025525849535547: Tick#10+0us spawn+2728908us] kills-in-commit=1/2 final boot: RESUME 104 990 violations: none
+ok seed=809694079430665096 [seed 809694079430665096: BootReport#1/write#4+25719us Commit#2+18663us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=13534323322964354498 [seed 13534323322964354498: Commit#2+23156us BootReport#1/write#1+14878us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=3967935321660563003 [seed 3967935321660563003: Commit#3+17690us Commit#2/write#1+16486us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=7683183859761631257 [seed 7683183859761631257: Tick#9+264us BootReport#1/write#3+0us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=5202921131331646488 [seed 5202921131331646488: BootReport#1/write#3+12580us Commit#2+0us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=7516253903214741013 [seed 7516253903214741013: Tick#29+0us Commit#2/write#3+27766us Tick#18+2081us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=9180394798657746063 [seed 9180394798657746063: Commit#1/write#1+0us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=14993278647929929836 [seed 14993278647929929836: BootReport#1/write#4+1716us Commit#2/write#1+25303us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=6703711772655689658 [seed 6703711772655689658: Commit#1+0us spawn+1870746us Commit#3+5804us] kills-in-commit=0/3 final boot: RESUME 44 419 violations: none
+ok seed=5676651738687306926 [seed 5676651738687306926: BootReport#1/write#3+29480us spawn+1017030us Commit#2/write#1+4988us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=2217665820678297162 [seed 2217665820678297162: Tick#11+19748us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=17736816747635142203 [seed 17736816747635142203: spawn+1536765us Commit#1/write#4+0us] kills-in-commit=1/2 final boot: RESUME 23 219 violations: none
+ok seed=15281429200060013767 [seed 15281429200060013767: BootReport#1+2927us Tick#24+11205us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=1487333225444561867 [seed 1487333225444561867: Commit#3+0us spawn+2333557us Commit#3/write#3+9832us] kills-in-commit=0/3 final boot: RESUME 77 733 violations: none
+ok seed=12604109397413408730 [seed 12604109397413408730: Tick#29+2952us Commit#1/write#4+27474us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=4810951348657047416 [seed 4810951348657047416: spawn+3878513us] kills-in-commit=1/1 final boot: RESUME 170 1619 violations: none
+ok seed=17719742756983083430 [seed 17719742756983083430: BootReport#1+0us BootReport#1/write#2+7294us Commit#2+0us] kills-in-commit=0/3 final boot: RESUME 3 28 violations: none
+ok seed=15962654003478655561 [seed 15962654003478655561: Commit#2+20915us spawn+2223092us] kills-in-commit=0/2 final boot: RESUME 68 647 violations: none
+ok seed=2744902101168033832 [seed 2744902101168033832: Commit#2+9168us Tick#14+4416us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=7925874958888633526 [seed 7925874958888633526: Tick#7+22390us BootReport#1+0us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=12406134628313826805 [seed 12406134628313826805: Commit#3+0us BootReport#1/write#1+0us spawn+900768us] kills-in-commit=1/3 final boot: RESUME 4 38 violations: none
+ok seed=10387579852408316766 [seed 10387579852408316766: Tick#27+0us BootReport#1+19359us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=9092015166529205178 [seed 9092015166529205178: Commit#2/write#4+0us] kills-in-commit=1/1 final boot: RESUME 3 28 violations: none
+ok seed=13412816889818262267 [seed 13412816889818262267: Commit#2/write#1+27060us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=4148441171741004715 [seed 4148441171741004715: Commit#3+12264us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=5067806941838311628 [seed 5067806941838311628: Commit#3/write#4+10750us] kills-in-commit=0/1 final boot: RESUME 5 47 violations: none
+ok seed=15977744930175507072 [seed 15977744930175507072: Commit#3+16667us BootReport#1+1797us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=10504740401800343254 [seed 10504740401800343254: Commit#2/write#2+17950us] kills-in-commit=1/1 final boot: RESUME 3 28 violations: none
+ok seed=14610538608571769525 [seed 14610538608571769525: BootReport#1/write#1+5073us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=7657949316073397276 [seed 7657949316073397276: Tick#1+0us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=4588607878477229698 [seed 4588607878477229698: Commit#2/write#4+0us] kills-in-commit=1/1 final boot: RESUME 3 28 violations: none
+ok seed=5102064163583773596 [seed 5102064163583773596: Commit#2/write#1+26032us Tick#28+28196us] kills-in-commit=0/2 final boot: RESUME 8 76 violations: none
+ok seed=381807740001526543 [seed 381807740001526543: Commit#3/write#4+26864us Commit#2/write#3+2371us Commit#3+845us] kills-in-commit=0/3 final boot: RESUME 12 114 violations: none
+ok seed=1028440724927562787 [seed 1028440724927562787: Commit#3+0us Commit#3+0us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=2367111871535687297 [seed 2367111871535687297: Tick#3+26352us Commit#3/write#1+3810us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=2548014863337020668 [seed 2548014863337020668: BootReport#1/write#3+23770us Tick#27+25085us] kills-in-commit=1/2 final boot: RESUME 5 47 violations: none
+ok seed=18036370529952569186 [seed 18036370529952569186: Tick#16+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=11987402175823949803 [seed 11987402175823949803: BootReport#1/write#3+16585us Commit#2+19411us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=12244021612468868766 [seed 12244021612468868766: Tick#1+23348us Commit#1/write#1+16764us] kills-in-commit=2/2 final boot: RESUME 3 28 violations: none
+ok seed=7104126259964214489 [seed 7104126259964214489: Commit#3/write#2+1611us BootReport#1/write#1+18386us] kills-in-commit=1/2 final boot: RESUME 5 47 violations: none
+ok seed=8714572750161138298 [seed 8714572750161138298: BootReport#1/write#3+26751us Commit#2/write#2+0us Commit#1+28243us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=3367560742964533364 [seed 3367560742964533364: Commit#1+0us spawn+2176339us] kills-in-commit=0/2 final boot: RESUME 56 533 violations: none
+ok seed=15277340029048232422 [seed 15277340029048232422: Commit#3/write#1+11528us Tick#23+0us spawn+1440140us] kills-in-commit=1/3 final boot: RESUME 23 219 violations: none
+ok seed=7953259201216471830 [seed 7953259201216471830: Commit#2+28125us Commit#2+0us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=4945915171528250038 [seed 4945915171528250038: Commit#2+15307us spawn+2604402us Commit#3+0us] kills-in-commit=0/3 final boot: RESUME 115 1095 violations: none
+ok seed=12872058805294712877 [seed 12872058805294712877: spawn+1507568us Commit#3+24833us Commit#1+15919us] kills-in-commit=1/3 final boot: RESUME 25 238 violations: none
+ok seed=5194260748956044583 [seed 5194260748956044583: Commit#3+0us spawn+1924260us] kills-in-commit=0/2 final boot: RESUME 54 514 violations: none
+ok seed=5062281184211291229 [seed 5062281184211291229: Commit#1+6915us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=4101753681897203528 [seed 4101753681897203528: Commit#3+12378us Commit#2+25963us BootReport#1/write#1+0us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=9731266305168808864 [seed 9731266305168808864: Commit#3/write#2+24243us] kills-in-commit=0/1 final boot: RESUME 5 47 violations: none
+ok seed=16426919239216804940 [seed 16426919239216804940: Commit#1+0us Commit#2/write#1+8720us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=630221241668800142 [seed 630221241668800142: Tick#9+11709us BootReport#1+0us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=1424659098427392765 [seed 1424659098427392765: Commit#2/write#2+19592us Commit#3+0us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=16884059412982307404 [seed 16884059412982307404: Commit#2+2755us Commit#2+26889us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=6998053295287066681 [seed 6998053295287066681: BootReport#1/write#4+12400us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=16368723576135037962 [seed 16368723576135037962: Tick#29+7961us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=2287556536065202590 [seed 2287556536065202590: BootReport#1/write#2+14121us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=10864829799445912866 [seed 10864829799445912866: Commit#2+27561us Commit#2+23340us BootReport#1+12944us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=8265661861428916975 [seed 8265661861428916975: spawn+1513817us Commit#3+14102us] kills-in-commit=0/2 final boot: RESUME 22 209 violations: none
+ok seed=17015092574002325750 [seed 17015092574002325750: Commit#2+25057us Commit#1+26579us Tick#17+8225us] kills-in-commit=1/3 final boot: RESUME 7 66 violations: none
+ok seed=16887129226009575630 [seed 16887129226009575630: BootReport#1+2699us Commit#1+14810us Tick#9+28651us] kills-in-commit=1/3 final boot: RESUME 2 19 violations: none
+ok seed=10550068406973455322 [seed 10550068406973455322: BootReport#1/write#4+11063us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=3276661583518771409 [seed 3276661583518771409: BootReport#1/write#1+24038us Commit#2+0us Tick#20+12673us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=1578515090064352664 [seed 1578515090064352664: spawn+138950us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=2473674615220782131 [seed 2473674615220782131: Commit#3+177us Commit#3/write#3+14583us] kills-in-commit=1/2 final boot: RESUME 7 66 violations: none
+ok seed=1050767869189390777 [seed 1050767869189390777: Commit#1/write#3+7015us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=3191951404651087248 [seed 3191951404651087248: BootReport#1/write#2+19455us BootReport#1+8832us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=4673349564003267961 [seed 4673349564003267961: BootReport#1+0us Commit#1/write#3+29739us Commit#1+27835us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=15239601846877361627 [seed 15239601846877361627: Commit#2/write#3+24657us Commit#2/write#4+5218us] kills-in-commit=0/2 final boot: RESUME 8 76 violations: none
+ok seed=14594018691823647757 [seed 14594018691823647757: Commit#3+0us spawn+1644099us] kills-in-commit=0/2 final boot: RESUME 32 304 violations: none
+ok seed=4266923339086784010 [seed 4266923339086784010: spawn+1557834us spawn+895111us BootReport#1+12207us] kills-in-commit=1/3 final boot: RESUME 30 285 violations: none
+ok seed=5102314915451565373 [seed 5102314915451565373: Tick#1+9135us Commit#2/write#3+24629us Tick#27+19290us] kills-in-commit=1/3 final boot: RESUME 8 76 violations: none
+ok seed=13931386643543891652 [seed 13931386643543891652: Commit#2/write#3+23343us Commit#3+8328us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=10470232661445337336 [seed 10470232661445337336: Tick#30+15665us] kills-in-commit=1/1 final boot: RESUME 4 38 violations: none
+ok seed=9752249126469282706 [seed 9752249126469282706: Commit#2/write#3+54us] kills-in-commit=1/1 final boot: RESUME 3 28 violations: none
+ok seed=1964773707491105545 [seed 1964773707491105545: Commit#2/write#3+10272us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=14009761471535874133 [seed 14009761471535874133: Commit#2/write#3+0us] kills-in-commit=1/1 final boot: RESUME 3 28 violations: none
+ok seed=1318250516609725317 [seed 1318250516609725317: Commit#2/write#3+25341us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=8350685870463262532 [seed 8350685870463262532: Tick#13+11294us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=10670400300092782247 [seed 10670400300092782247: Tick#19+27211us Tick#14+22534us Commit#1+14714us] kills-in-commit=2/3 final boot: RESUME 6 57 violations: none
+ok seed=7612985575898348413 [seed 7612985575898348413: Commit#2+10828us Commit#3+17654us Commit#1+277us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=18025679067881355923 [seed 18025679067881355923: Tick#3+29578us Commit#1+1019us] kills-in-commit=1/2 final boot: RESUME 2 19 violations: none
+ok seed=3772836217261135521 [seed 3772836217261135521: Commit#3/write#2+25282us] kills-in-commit=1/1 final boot: RESUME 4 38 violations: none
+ok seed=767387752623820389 [seed 767387752623820389: Commit#2+24967us Commit#3+2192us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=7359482974105120574 [seed 7359482974105120574: Commit#1+17015us BootReport#1+0us] kills-in-commit=1/2 final boot: RESUME 1 9 violations: none
+ok seed=14764251150831660246 [seed 14764251150831660246: Commit#3+8338us Tick#10+0us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=16387775103524504563 [seed 16387775103524504563: BootReport#1+0us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=9166823827409544012 [seed 9166823827409544012: Commit#2+0us Commit#2+6638us Commit#1/write#4+27591us] kills-in-commit=1/3 final boot: RESUME 7 66 violations: none
+ok seed=182281511105223023 [seed 182281511105223023: Tick#20+2945us BootReport#1+0us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=6650027042114373241 [seed 6650027042114373241: Tick#18+3879us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=2181087052220634235 [seed 2181087052220634235: BootReport#1/write#1+9234us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=6280569613583309088 [seed 6280569613583309088: BootReport#1+11243us Commit#3/write#2+2757us BootReport#1/write#3+23732us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=4715205758285582216 [seed 4715205758285582216: BootReport#1/write#3+0us Tick#25+6610us Tick#19+0us] kills-in-commit=1/3 final boot: RESUME 4 38 violations: none
+ok seed=16622798002736369227 [seed 16622798002736369227: Commit#2+23937us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=14493871555894210229 [seed 14493871555894210229: Tick#24+6606us Commit#1+5246us BootReport#1/write#2+13460us] kills-in-commit=1/3 final boot: RESUME 4 38 violations: none
+ok seed=16305329512127358883 [seed 16305329512127358883: Commit#1+28673us Commit#3/write#3+15956us Commit#2+0us] kills-in-commit=2/3 final boot: RESUME 9 85 violations: none
+ok seed=1057924233436000057 [seed 1057924233436000057: Commit#2+12018us BootReport#1+16816us spawn+2131998us] kills-in-commit=1/3 final boot: RESUME 42 399 violations: none
+ok seed=12568055830435009564 [seed 12568055830435009564: Commit#3+27304us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=2796121609673707686 [seed 2796121609673707686: Commit#3+0us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=10573234066366533770 [seed 10573234066366533770: Commit#3/write#3+0us] kills-in-commit=1/1 final boot: RESUME 4 38 violations: none
+ok seed=3794440885297563368 [seed 3794440885297563368: BootReport#1+0us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=10844123801878753980 [seed 10844123801878753980: Commit#2/write#1+0us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=4724322944239069559 [seed 4724322944239069559: Tick#17+3274us Commit#2+23705us Commit#2+22180us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=10518771478032344821 [seed 10518771478032344821: BootReport#1/write#2+29095us BootReport#1+22456us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=1537675648516143901 [seed 1537675648516143901: Tick#22+17102us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=9204719676963857839 [seed 9204719676963857839: Commit#3/write#4+22425us Commit#3+3271us] kills-in-commit=0/2 final boot: RESUME 9 85 violations: none
+ok seed=13256119509146202195 [seed 13256119509146202195: BootReport#1/write#1+14012us BootReport#1/write#2+25083us Commit#3+8789us] kills-in-commit=1/3 final boot: RESUME 5 47 violations: none
+ok seed=15695994115369155166 [seed 15695994115369155166: Commit#2/write#3+29862us Commit#2+0us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=786212547102570889 [seed 786212547102570889: Commit#2/write#4+10174us Commit#1+24927us Commit#3+24263us] kills-in-commit=0/3 final boot: RESUME 9 85 violations: none
+ok seed=4227044695933675389 [seed 4227044695933675389: Commit#1+8868us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=11916051176518077356 [seed 11916051176518077356: Commit#2/write#4+2264us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=16771518518256614766 [seed 16771518518256614766: BootReport#1+560us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=6022201223417124776 [seed 6022201223417124776: Commit#1+27710us Commit#1+12552us Tick#24+7533us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=10774033534350383773 [seed 10774033534350383773: Commit#1/write#2+20442us Commit#1/write#1+21737us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=9093643945905632956 [seed 9093643945905632956: Commit#2+28323us Commit#2/write#2+28102us Commit#3/write#4+13812us] kills-in-commit=0/3 final boot: RESUME 12 114 violations: none
+ok seed=6057660149248637997 [seed 6057660149248637997: BootReport#1+11413us Commit#1+20130us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=15368385824791275166 [seed 15368385824791275166: BootReport#1/write#3+13445us Tick#1+24782us Commit#3+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=8015901380890490290 [seed 8015901380890490290: BootReport#1/write#3+27810us spawn+2900720us] kills-in-commit=0/2 final boot: RESUME 114 1085 violations: none
+ok seed=230581198789897763 [seed 230581198789897763: Commit#3/write#3+28392us] kills-in-commit=0/1 final boot: RESUME 7 66 violations: none
+ok seed=10390481801179026868 [seed 10390481801179026868: Tick#8+5071us BootReport#1/write#3+27574us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=7291877628022003968 [seed 7291877628022003968: BootReport#1+29648us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=6444706964719286494 [seed 6444706964719286494: Commit#1/write#2+4544us Commit#3/write#3+18045us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=9247092752645634199 [seed 9247092752645634199: Commit#1/write#1+23470us spawn+3486012us] kills-in-commit=0/2 final boot: RESUME 150 1428 violations: none
+ok seed=10495946835028136843 [seed 10495946835028136843: BootReport#1/write#3+26587us Tick#30+26458us] kills-in-commit=1/2 final boot: RESUME 6 57 violations: none
+ok seed=795866583706512907 [seed 795866583706512907: Tick#16+0us BootReport#1+1398us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=4427312867855590040 [seed 4427312867855590040: Commit#3+19311us Commit#3/write#3+22301us Commit#2+0us] kills-in-commit=0/3 final boot: RESUME 11 104 violations: none
+ok seed=3422420980706786932 [seed 3422420980706786932: Commit#1/write#2+13197us Commit#1/write#1+6857us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=4255827373638542863 [seed 4255827373638542863: Tick#20+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=14064837904968509763 [seed 14064837904968509763: BootReport#1/write#4+25200us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=16909684577625197836 [seed 16909684577625197836: Commit#2/write#2+22295us spawn+2898785us] kills-in-commit=0/2 final boot: RESUME 99 942 violations: none
+ok seed=2127815000875464925 [seed 2127815000875464925: spawn+2191397us spawn+1215999us] kills-in-commit=1/2 final boot: RESUME 71 676 violations: none
+ok seed=10423498736817368529 [seed 10423498736817368529: BootReport#1+19630us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=347788632084084763 [seed 347788632084084763: Commit#3/write#1+0us] kills-in-commit=1/1 final boot: RESUME 3 28 violations: none
+ok seed=1377475812339453572 [seed 1377475812339453572: Tick#20+16993us Commit#3+14947us] kills-in-commit=1/2 final boot: RESUME 6 57 violations: none
+ok seed=13751477691682774803 [seed 13751477691682774803: Tick#21+3867us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=17703876133975725176 [seed 17703876133975725176: Commit#1/write#4+0us Tick#6+10801us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=15445373882994915072 [seed 15445373882994915072: spawn+154496us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=17780681342399446110 [seed 17780681342399446110: Tick#2+9761us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=4897202430704761443 [seed 4897202430704761443: Commit#1+6949us Commit#2+8333us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=3205251339571839033 [seed 3205251339571839033: Tick#26+19119us BootReport#1+0us Commit#2/write#4+0us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=16292871708491742568 [seed 16292871708491742568: Commit#3+29879us Tick#17+25870us Tick#15+23748us] kills-in-commit=1/3 final boot: RESUME 8 76 violations: none
+ok seed=11650318729807773592 [seed 11650318729807773592: Commit#1/write#1+1943us BootReport#1+12108us] kills-in-commit=1/2 final boot: RESUME 2 19 violations: none
+ok seed=15020683375781150506 [seed 15020683375781150506: Commit#3/write#1+0us Commit#1/write#3+0us Commit#1/write#4+17932us] kills-in-commit=2/3 final boot: RESUME 8 76 violations: none
+ok seed=9134152972685150195 [seed 9134152972685150195: Tick#7+18202us Tick#24+8239us spawn+3765355us] kills-in-commit=1/3 final boot: RESUME 145 1380 violations: none
+ok seed=8421669079443002737 [seed 8421669079443002737: Commit#2/write#4+19966us Tick#27+0us spawn+1691568us] kills-in-commit=1/3 final boot: RESUME 47 447 violations: none
+ok seed=6568258349903594778 [seed 6568258349903594778: Commit#3/write#4+25234us] kills-in-commit=0/1 final boot: RESUME 6 57 violations: none
+ok seed=9818911545574123770 [seed 9818911545574123770: BootReport#1+5122us Commit#1/write#3+16278us Commit#1+28533us] kills-in-commit=1/3 final boot: RESUME 5 47 violations: none
+ok seed=2602538922808245385 [seed 2602538922808245385: Commit#1/write#1+13013us Commit#3+7259us Commit#3+2943us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=14918020127960901516 [seed 14918020127960901516: BootReport#1+24120us Commit#1/write#4+28856us] kills-in-commit=1/2 final boot: RESUME 5 47 violations: none
+ok seed=16206491379563166650 [seed 16206491379563166650: BootReport#1+0us Commit#3+20892us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=1514972988322131546 [seed 1514972988322131546: Tick#4+0us spawn+2158101us BootReport#1/write#2+5922us] kills-in-commit=0/3 final boot: RESUME 53 504 violations: none
+ok seed=15938153172449689209 [seed 15938153172449689209: Commit#1+3109us Commit#1/write#1+25101us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=6071708873758806292 [seed 6071708873758806292: Commit#1+0us Commit#1+26893us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=17139837723059472626 [seed 17139837723059472626: BootReport#1+816us Tick#4+28669us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=6269099110946017422 [seed 6269099110946017422: Commit#3/write#2+3484us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=8168343952743401321 [seed 8168343952743401321: Tick#13+0us Commit#2+0us Commit#1/write#4+0us] kills-in-commit=1/3 final boot: RESUME 5 47 violations: none
+ok seed=17655240376672239325 [seed 17655240376672239325: Commit#2+10626us Commit#3+23861us Commit#3/write#2+59us] kills-in-commit=0/3 final boot: RESUME 10 95 violations: none
+ok seed=13789939243719333028 [seed 13789939243719333028: BootReport#1/write#4+0us spawn+2204825us] kills-in-commit=1/2 final boot: RESUME 58 552 violations: none
+ok seed=7683269459744174156 [seed 7683269459744174156: Commit#3+0us Commit#2+14010us] kills-in-commit=1/2 final boot: RESUME 5 47 violations: none
+ok seed=1167714293737453933 [seed 1167714293737453933: Commit#3+0us BootReport#1+17610us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=3522314612916812809 [seed 3522314612916812809: spawn+2792944us BootReport#1+13538us Commit#2+20666us] kills-in-commit=0/3 final boot: RESUME 108 1028 violations: none
+ok seed=2511749063108477243 [seed 2511749063108477243: Tick#2+29982us Commit#3+13778us Commit#1/write#3+0us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=13394219035898691819 [seed 13394219035898691819: Tick#4+20240us Commit#2/write#2+0us Tick#11+19940us] kills-in-commit=1/3 final boot: RESUME 5 47 violations: none
+ok seed=12925178137656130824 [seed 12925178137656130824: Commit#3/write#3+2212us Commit#2/write#1+20115us BootReport#1/write#1+13514us] kills-in-commit=0/3 final boot: RESUME 9 85 violations: none
+ok seed=9116825376462432995 [seed 9116825376462432995: BootReport#1+2002us Commit#1+0us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=7632845519044741983 [seed 7632845519044741983: Tick#3+17642us Tick#13+0us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=6081428074503092881 [seed 6081428074503092881: Tick#19+1036us Commit#3+20005us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=9864846721236463342 [seed 9864846721236463342: Tick#29+7154us] kills-in-commit=1/1 final boot: RESUME 4 38 violations: none
+ok seed=5184506034291126343 [seed 5184506034291126343: BootReport#1+0us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=10088844218945568552 [seed 10088844218945568552: Commit#3/write#2+0us Tick#27+3008us Commit#2+0us] kills-in-commit=1/3 final boot: RESUME 7 66 violations: none
+ok seed=5510841545812297192 [seed 5510841545812297192: Tick#27+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=5043501391208902540 [seed 5043501391208902540: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=6779151410377796752 [seed 6779151410377796752: spawn+45740us Commit#1+7215us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=16741863569596102275 [seed 16741863569596102275: Tick#21+10682us Commit#2/write#4+29603us Commit#1/write#2+15016us] kills-in-commit=0/3 final boot: RESUME 10 95 violations: none
+ok seed=7838142251074366624 [seed 7838142251074366624: spawn+814588us BootReport#1/write#1+28047us Commit#3/write#4+10620us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=4159339710989570752 [seed 4159339710989570752: Commit#2/write#3+27800us] kills-in-commit=0/1 final boot: RESUME 5 47 violations: none
+ok seed=1847152104620110858 [seed 1847152104620110858: Tick#25+8243us Commit#1+3837us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=8652656761383641759 [seed 8652656761383641759: Tick#14+9426us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=9960517286429519815 [seed 9960517286429519815: Tick#19+23489us Commit#3/write#4+0us BootReport#1+0us] kills-in-commit=2/3 final boot: RESUME 6 57 violations: none
+ok seed=442039736717677028 [seed 442039736717677028: spawn+2180170us Tick#13+26392us BootReport#1/write#4+2741us] kills-in-commit=0/3 final boot: RESUME 75 714 violations: none
+ok seed=12748454801145567777 [seed 12748454801145567777: Tick#29+0us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=3562659435784762809 [seed 3562659435784762809: Commit#1+6655us BootReport#1+12637us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=2057018532151118021 [seed 2057018532151118021: spawn+1590925us Tick#28+4144us] kills-in-commit=0/2 final boot: RESUME 33 314 violations: none
+ok seed=3720030950753254113 [seed 3720030950753254113: Commit#1+0us Tick#19+4386us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=9169207637641463371 [seed 9169207637641463371: Commit#2+17256us Commit#1+17339us BootReport#1/write#3+4285us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=17729150413221567170 [seed 17729150413221567170: Commit#1/write#4+15653us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=10558644829765746439 [seed 10558644829765746439: Commit#2+0us Tick#26+28932us BootReport#1/write#4+1782us] kills-in-commit=1/3 final boot: RESUME 8 76 violations: none
+ok seed=9081982977930922138 [seed 9081982977930922138: BootReport#1+3868us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=15680588461310649024 [seed 15680588461310649024: Tick#17+21458us Commit#1/write#4+0us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=13115259148987076923 [seed 13115259148987076923: BootReport#1+22159us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=6448875989788561133 [seed 6448875989788561133: Tick#25+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=16313734362612661347 [seed 16313734362612661347: Commit#1/write#4+5604us Tick#21+19602us spawn+2034487us] kills-in-commit=0/3 final boot: RESUME 61 580 violations: none
+ok seed=8789851704777281492 [seed 8789851704777281492: Tick#14+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=7845127649566070566 [seed 7845127649566070566: Tick#30+4193us Commit#2/write#3+0us spawn+2179415us] kills-in-commit=0/3 final boot: RESUME 70 666 violations: none
+ok seed=14472219773614609492 [seed 14472219773614609492: spawn+3492902us] kills-in-commit=0/1 final boot: RESUME 144 1371 violations: none
+ok seed=16673521708940425858 [seed 16673521708940425858: spawn+154986us Commit#3+0us Commit#1/write#1+28382us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=5379242968980921338 [seed 5379242968980921338: Commit#3+6845us BootReport#1/write#2+0us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=9034607608053011705 [seed 9034607608053011705: spawn+376679us Commit#1+0us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=77713923921898678 [seed 77713923921898678: Commit#1+21417us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=6008680623442138080 [seed 6008680623442138080: BootReport#1/write#2+25632us BootReport#1+0us Tick#26+7363us] kills-in-commit=1/3 final boot: RESUME 4 38 violations: none
+ok seed=2018341759908828607 [seed 2018341759908828607: Commit#2/write#1+16386us Commit#2/write#4+23159us BootReport#1+24087us] kills-in-commit=2/3 final boot: RESUME 8 76 violations: none
+ok seed=10846938674179426838 [seed 10846938674179426838: BootReport#1/write#2+6988us spawn+1623318us Commit#2/write#3+20210us] kills-in-commit=0/3 final boot: RESUME 32 304 violations: none
+ok seed=18372300361106443845 [seed 18372300361106443845: BootReport#1/write#4+0us Tick#25+488us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=15508251284980330456 [seed 15508251284980330456: BootReport#1/write#3+29771us Commit#1+2298us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=648182008590054838 [seed 648182008590054838: Commit#1/write#3+21177us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=8205972523521059568 [seed 8205972523521059568: Commit#1/write#1+21422us BootReport#1/write#2+0us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=17887125477015851943 [seed 17887125477015851943: BootReport#1/write#4+0us Tick#18+0us] kills-in-commit=1/2 final boot: RESUME 2 19 violations: none
+ok seed=16077204246438087745 [seed 16077204246438087745: Commit#1+5802us BootReport#1+4787us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=5766862400809800443 [seed 5766862400809800443: Tick#8+4392us Commit#1+11244us BootReport#1/write#2+5099us] kills-in-commit=1/3 final boot: RESUME 2 19 violations: none
+ok seed=10979046551712393030 [seed 10979046551712393030: Tick#25+15173us Tick#10+0us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=16346308086249363336 [seed 16346308086249363336: spawn+1936519us Commit#1+29044us] kills-in-commit=0/2 final boot: RESUME 55 523 violations: none
+ok seed=13914897054252832776 [seed 13914897054252832776: Tick#15+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=9643746449619677127 [seed 9643746449619677127: spawn+1387630us Commit#2+26617us Commit#3/write#3+10501us] kills-in-commit=1/3 final boot: RESUME 26 247 violations: none
+ok seed=1291132517761501159 [seed 1291132517761501159: BootReport#1+4407us Commit#1/write#2+21172us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=15692340015584315094 [seed 15692340015584315094: Tick#14+17724us BootReport#1+24387us] kills-in-commit=1/2 final boot: RESUME 2 19 violations: none
+ok seed=7275586169109087203 [seed 7275586169109087203: Commit#1/write#4+20932us Commit#3+27295us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=4536632873973441520 [seed 4536632873973441520: BootReport#1/write#3+14194us spawn+3869368us BootReport#1+17775us] kills-in-commit=0/3 final boot: RESUME 156 1485 violations: none
+ok seed=7796473633940651683 [seed 7796473633940651683: Tick#27+24677us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=1339038457665928542 [seed 1339038457665928542: Tick#18+23732us BootReport#1+0us Commit#1/write#2+5959us] kills-in-commit=2/3 final boot: RESUME 3 28 violations: none
+ok seed=8015861679455872243 [seed 8015861679455872243: BootReport#1/write#3+9954us Tick#13+23705us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=6807478528665061124 [seed 6807478528665061124: spawn+2891904us] kills-in-commit=1/1 final boot: RESUME 93 885 violations: none
+ok seed=5955934254874809821 [seed 5955934254874809821: Commit#1/write#1+20279us BootReport#1/write#2+0us Commit#1/write#1+7170us] kills-in-commit=1/3 final boot: RESUME 5 47 violations: none
+ok seed=16213842632587248662 [seed 16213842632587248662: Commit#2/write#4+11546us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=11544775474667171766 [seed 11544775474667171766: Tick#11+5306us BootReport#1/write#1+0us BootReport#1/write#3+0us] kills-in-commit=3/3 final boot: RESUME 3 28 violations: none
+ok seed=5263979781128556225 [seed 5263979781128556225: BootReport#1/write#4+0us Tick#4+2219us spawn+259475us] kills-in-commit=0/3 final boot: RESUME 1 9 violations: none
+ok seed=12763013945421997453 [seed 12763013945421997453: Commit#3+17652us spawn+3462825us Commit#2+29296us] kills-in-commit=0/3 final boot: RESUME 135 1285 violations: none
+ok seed=13959821467519708016 [seed 13959821467519708016: BootReport#1/write#3+16621us Commit#3/write#1+13980us BootReport#1/write#1+0us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=13265650603415594851 [seed 13265650603415594851: Commit#1/write#2+25832us BootReport#1+26087us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=15259128958082749309 [seed 15259128958082749309: Commit#2+14363us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=14806936372680557851 [seed 14806936372680557851: spawn+3792559us BootReport#1+9926us Commit#3/write#3+7452us] kills-in-commit=0/3 final boot: RESUME 154 1466 violations: none
+ok seed=9956092777235597813 [seed 9956092777235597813: Commit#1+3119us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=119765074631505575 [seed 119765074631505575: Commit#3/write#4+8830us BootReport#1/write#2+25772us Commit#1/write#3+0us] kills-in-commit=0/3 final boot: RESUME 9 85 violations: none
+ok seed=143041298041228968 [seed 143041298041228968: BootReport#1+13125us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=5569202843760065467 [seed 5569202843760065467: spawn+1267396us Commit#2+24667us] kills-in-commit=0/2 final boot: RESUME 12 114 violations: none
+ok seed=212701077013803979 [seed 212701077013803979: Commit#2/write#2+4686us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=11036419045283649984 [seed 11036419045283649984: Tick#4+24220us Commit#2+25889us Commit#2/write#3+16818us] kills-in-commit=0/3 final boot: RESUME 9 85 violations: none
+ok seed=13220839438291329923 [seed 13220839438291329923: Commit#3+14118us BootReport#1+11916us Commit#1+15712us] kills-in-commit=2/3 final boot: RESUME 4 38 violations: none
+ok seed=12607424237987533088 [seed 12607424237987533088: Commit#1+16304us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=16980984120879708788 [seed 16980984120879708788: spawn+2568738us Commit#2+0us] kills-in-commit=1/2 final boot: RESUME 88 838 violations: none
+ok seed=7284295552530499516 [seed 7284295552530499516: Commit#2/write#3+0us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=8588738072900632875 [seed 8588738072900632875: Commit#3+0us BootReport#1/write#3+0us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=9801593339319547825 [seed 9801593339319547825: Commit#2+26808us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=5141802768256097284 [seed 5141802768256097284: Tick#22+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=8295131300380332665 [seed 8295131300380332665: Commit#3+29445us Commit#2+5787us] kills-in-commit=1/2 final boot: RESUME 6 57 violations: none
+ok seed=12282603121314195022 [seed 12282603121314195022: Commit#1+716us Commit#2+16472us Tick#18+9945us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=4486794775794817092 [seed 4486794775794817092: BootReport#1/write#3+16975us Commit#1+29437us Commit#1+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=12942001446445104482 [seed 12942001446445104482: BootReport#1/write#3+18253us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=14463155255324958228 [seed 14463155255324958228: spawn+3422340us Tick#17+27155us BootReport#1+0us] kills-in-commit=0/3 final boot: RESUME 127 1209 violations: none
+ok seed=4622041203523765119 [seed 4622041203523765119: Tick#7+4894us Commit#3+0us Tick#17+7184us] kills-in-commit=2/3 final boot: RESUME 4 38 violations: none
+ok seed=17538059776485757751 [seed 17538059776485757751: BootReport#1/write#1+22764us Commit#1/write#2+28686us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=3776076095210484581 [seed 3776076095210484581: Commit#1+10921us Commit#2/write#1+10138us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=2980053009519851396 [seed 2980053009519851396: Commit#1/write#2+19779us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=9073940646287118180 [seed 9073940646287118180: BootReport#1/write#3+5837us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=12715288086983768605 [seed 12715288086983768605: Commit#3+23505us Commit#2/write#4+0us] kills-in-commit=1/2 final boot: RESUME 7 66 violations: none
+ok seed=14369789400125457581 [seed 14369789400125457581: Commit#1+0us spawn+2723103us] kills-in-commit=0/2 final boot: RESUME 100 952 violations: none
+ok seed=7656267253850201629 [seed 7656267253850201629: BootReport#1+28292us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=5251235197525374356 [seed 5251235197525374356: Commit#1/write#1+4674us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=10683141336958705579 [seed 10683141336958705579: Tick#2+26704us Commit#2+21027us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=1837107911478962563 [seed 1837107911478962563: Commit#2+0us Commit#1/write#3+14899us BootReport#1/write#1+23971us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=14084113424216402988 [seed 14084113424216402988: Commit#2/write#2+0us Commit#3+23944us Tick#1+0us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=1892225952204987708 [seed 1892225952204987708: Commit#2/write#1+24571us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=428474698846516590 [seed 428474698846516590: Commit#3+14176us Tick#14+0us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=1993727662414356860 [seed 1993727662414356860: Commit#3+0us Tick#9+0us Tick#28+627us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=17931630635528246513 [seed 17931630635528246513: BootReport#1/write#4+9291us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=11925177920013315909 [seed 11925177920013315909: Commit#2/write#3+17464us Commit#1/write#3+0us BootReport#1/write#1+3053us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=5222608857150521611 [seed 5222608857150521611: Commit#2+7092us BootReport#1/write#4+839us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=8759658316635714031 [seed 8759658316635714031: BootReport#1+1200us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=16354667885627375658 [seed 16354667885627375658: Commit#2+16961us Commit#3/write#1+17071us BootReport#1+5733us] kills-in-commit=1/3 final boot: RESUME 7 66 violations: none
+ok seed=11484366852386174607 [seed 11484366852386174607: Commit#2+24214us BootReport#1/write#2+0us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=12945076257691377780 [seed 12945076257691377780: Commit#1+6314us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=12611901820352713482 [seed 12611901820352713482: spawn+450021us spawn+1371081us] kills-in-commit=0/2 final boot: RESUME 13 123 violations: none
+ok seed=21664024430136656 [seed 21664024430136656: Tick#3+0us Tick#3+25795us Commit#3+19904us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=13987057524485722964 [seed 13987057524485722964: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=7711365045680984972 [seed 7711365045680984972: Commit#3+7209us BootReport#1/write#4+719us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=11312740376643733804 [seed 11312740376643733804: Commit#2+6109us spawn+2599511us Commit#1+0us] kills-in-commit=0/3 final boot: RESUME 86 819 violations: none
+ok seed=9932736428165304686 [seed 9932736428165304686: Commit#1/write#2+0us Commit#1/write#1+27603us BootReport#1/write#1+26869us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=11699664705807385395 [seed 11699664705807385395: Tick#26+8402us Commit#1+21776us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=3806926107022907902 [seed 3806926107022907902: BootReport#1+21518us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=8043790738075422056 [seed 8043790738075422056: BootReport#1/write#3+10821us Tick#27+0us Commit#3+0us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=8793123259929508882 [seed 8793123259929508882: Commit#3+15029us Tick#2+15743us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=15868292746235640639 [seed 15868292746235640639: BootReport#1+29573us BootReport#1+11395us Commit#3+2975us] kills-in-commit=0/3 final boot: RESUME 4 38 violations: none
+ok seed=13204842259926917411 [seed 13204842259926917411: BootReport#1+20786us spawn+1994555us] kills-in-commit=0/2 final boot: RESUME 62 590 violations: none
+ok seed=15348943913709441319 [seed 15348943913709441319: Tick#29+13792us Tick#7+10688us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=199342958226886271 [seed 199342958226886271: Commit#1/write#3+5335us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=2305088283760001872 [seed 2305088283760001872: Commit#2/write#2+16474us] kills-in-commit=1/1 final boot: RESUME 3 28 violations: none
+ok seed=14341150967196768879 [seed 14341150967196768879: Tick#20+14582us BootReport#1/write#2+23510us BootReport#1+22150us] kills-in-commit=1/3 final boot: RESUME 5 47 violations: none
+ok seed=3472661904804169346 [seed 3472661904804169346: Tick#1+13152us Commit#2+20699us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=2295281977269800700 [seed 2295281977269800700: BootReport#1+15868us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=15853873156187111818 [seed 15853873156187111818: spawn+3715721us Commit#2+347us Commit#1+22041us] kills-in-commit=1/3 final boot: RESUME 154 1466 violations: none
+ok seed=46041279666672975 [seed 46041279666672975: Tick#2+28274us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=6854013186521616438 [seed 6854013186521616438: Commit#1/write#3+0us Commit#2+345us Commit#1+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=18408762839713700268 [seed 18408762839713700268: Commit#2/write#1+0us Commit#1+28706us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=343844177696389139 [seed 343844177696389139: spawn+1142503us Tick#14+0us] kills-in-commit=0/2 final boot: RESUME 8 76 violations: none
+ok seed=12343744409647258057 [seed 12343744409647258057: Commit#1/write#2+23559us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=14907407919799718357 [seed 14907407919799718357: Commit#3+0us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=228996311209116130 [seed 228996311209116130: Commit#1+27589us Commit#2/write#2+6213us Tick#4+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=12585361405151152189 [seed 12585361405151152189: Tick#16+0us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=2235656404024242133 [seed 2235656404024242133: Commit#3+10649us spawn+2602547us spawn+2688573us] kills-in-commit=1/3 final boot: RESUME 184 1752 violations: none
+ok seed=714040992710244460 [seed 714040992710244460: BootReport#1+26968us Commit#2+19029us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=7678044603801876848 [seed 7678044603801876848: BootReport#1+15145us Commit#2/write#2+1752us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=12952704219321086507 [seed 12952704219321086507: Tick#20+18292us Tick#5+22259us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=11459517059063430216 [seed 11459517059063430216: Tick#9+10138us Commit#2/write#4+21329us] kills-in-commit=1/2 final boot: RESUME 5 47 violations: none
+ok seed=8886315261493269028 [seed 8886315261493269028: BootReport#1/write#1+22989us Tick#24+20386us spawn+1069077us] kills-in-commit=1/3 final boot: RESUME 4 38 violations: none
+ok seed=18254787133313107513 [seed 18254787133313107513: Commit#2+19503us BootReport#1+0us BootReport#1/write#4+15436us] kills-in-commit=1/3 final boot: RESUME 5 47 violations: none
+ok seed=860602526922370357 [seed 860602526922370357: Commit#2/write#1+9911us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=7626878661240835588 [seed 7626878661240835588: BootReport#1/write#1+8969us Commit#2+22319us Commit#2+23636us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=13401529772649331248 [seed 13401529772649331248: Commit#2+0us BootReport#1/write#1+15199us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=11599724411165280871 [seed 11599724411165280871: BootReport#1+26466us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=18222595122205519341 [seed 18222595122205519341: Commit#1/write#4+5482us Commit#2/write#2+27693us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=17913499889848196910 [seed 17913499889848196910: BootReport#1+9672us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=1197273338498337565 [seed 1197273338498337565: Commit#3+6553us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=9023496684988536512 [seed 9023496684988536512: Tick#9+19145us Tick#7+18784us Commit#3/write#2+1469us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=6188836494359965540 [seed 6188836494359965540: Tick#21+2263us BootReport#1+0us BootReport#1/write#3+0us] kills-in-commit=0/3 final boot: RESUME 3 28 violations: none
+ok seed=15550705961931696895 [seed 15550705961931696895: BootReport#1/write#4+18502us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=5685809435235802627 [seed 5685809435235802627: spawn+1926176us] kills-in-commit=0/1 final boot: RESUME 45 428 violations: none
+ok seed=2362065458686022168 [seed 2362065458686022168: Commit#2/write#2+17960us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=73624417848608655 [seed 73624417848608655: BootReport#1/write#4+22794us Commit#3+24773us Tick#28+15299us] kills-in-commit=0/3 final boot: RESUME 9 85 violations: none
+ok seed=13715526164233352522 [seed 13715526164233352522: Commit#3/write#4+17578us] kills-in-commit=1/1 final boot: RESUME 5 47 violations: none
+ok seed=17850682674591611096 [seed 17850682674591611096: BootReport#1+1097us Commit#1/write#3+15081us Tick#4+0us] kills-in-commit=0/3 final boot: RESUME 2 19 violations: none
+ok seed=10007282280190761029 [seed 10007282280190761029: BootReport#1/write#2+0us Tick#4+19865us] kills-in-commit=1/2 final boot: RESUME 1 9 violations: none
+ok seed=8051099520497084120 [seed 8051099520497084120: spawn+809708us Commit#2+11201us BootReport#1/write#3+4898us] kills-in-commit=0/3 final boot: RESUME 3 28 violations: none
+ok seed=4385941317127932871 [seed 4385941317127932871: Commit#2+8219us BootReport#1/write#1+9485us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=17253794587949484173 [seed 17253794587949484173: Commit#2+0us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=17963510107672957149 [seed 17963510107672957149: Commit#2/write#4+16467us Commit#3+10432us] kills-in-commit=1/2 final boot: RESUME 7 66 violations: none
+ok seed=8657217464245541042 [seed 8657217464245541042: BootReport#1/write#4+9140us Commit#1+10321us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=10963421738940333099 [seed 10963421738940333099: Commit#1+0us BootReport#1/write#2+12744us] kills-in-commit=0/2 final boot: RESUME 2 19 violations: none
+ok seed=5607813573179962216 [seed 5607813573179962216: spawn+3213757us] kills-in-commit=0/1 final boot: RESUME 125 1190 violations: none
+ok seed=17473396185030764920 [seed 17473396185030764920: BootReport#1+2994us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=309941959545883702 [seed 309941959545883702: Commit#2/write#1+0us Commit#3/write#1+2407us] kills-in-commit=1/2 final boot: RESUME 6 57 violations: none
+ok seed=14877630163009206474 [seed 14877630163009206474: Commit#2/write#1+5875us Commit#3+4868us spawn+568930us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=5536208067891989146 [seed 5536208067891989146: spawn+781374us Commit#1+10647us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=3217646396647690691 [seed 3217646396647690691: Tick#19+4859us] kills-in-commit=1/1 final boot: RESUME 1 9 violations: none
+ok seed=18065315570686513699 [seed 18065315570686513699: Tick#4+22393us Commit#2/write#4+14491us BootReport#1/write#1+168us] kills-in-commit=3/3 final boot: RESUME 5 47 violations: none
+ok seed=2146625983616458770 [seed 2146625983616458770: Commit#3+2986us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=11644279533651870855 [seed 11644279533651870855: BootReport#1/write#4+2369us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=6773787670458605092 [seed 6773787670458605092: Commit#2/write#2+9282us Commit#2+18056us spawn+1036085us] kills-in-commit=1/3 final boot: RESUME 5 47 violations: none
+ok seed=7466600904058190158 [seed 7466600904058190158: BootReport#1+18656us Commit#2/write#2+24362us] kills-in-commit=1/2 final boot: RESUME 5 47 violations: none
+ok seed=11975306847784440671 [seed 11975306847784440671: Commit#2+20819us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=5401050362524910890 [seed 5401050362524910890: BootReport#1+2712us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=13380595796170275136 [seed 13380595796170275136: Commit#3/write#1+5688us] kills-in-commit=1/1 final boot: RESUME 3 28 violations: none
+ok seed=10567569866895037369 [seed 10567569866895037369: Commit#3+0us Commit#3/write#3+18874us] kills-in-commit=0/2 final boot: RESUME 8 76 violations: none
+ok seed=7296634446505964154 [seed 7296634446505964154: Commit#2/write#2+24939us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=5569736103434003120 [seed 5569736103434003120: spawn+3188838us spawn+2133456us] kills-in-commit=0/2 final boot: RESUME 153 1457 violations: none
+ok seed=6579902872802958800 [seed 6579902872802958800: Commit#2+6366us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=7764370490434309210 [seed 7764370490434309210: Tick#25+13064us Tick#18+22394us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=9336213269942146126 [seed 9336213269942146126: Commit#1/write#4+1975us] kills-in-commit=1/1 final boot: RESUME 3 28 violations: none
+ok seed=9512679049930139905 [seed 9512679049930139905: BootReport#1+17239us] kills-in-commit=1/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=7708515266541391554 [seed 7708515266541391554: BootReport#1/write#2+1811us Commit#2+0us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=13327217963102389329 [seed 13327217963102389329: BootReport#1/write#2+7945us Tick#17+21761us spawn+1267318us] kills-in-commit=0/3 final boot: RESUME 13 123 violations: none
+ok seed=18202744299001485648 [seed 18202744299001485648: BootReport#1/write#3+28908us Commit#1/write#2+12484us spawn+3580031us] kills-in-commit=2/3 final boot: RESUME 137 1304 violations: none
+ok seed=507509925444947070 [seed 507509925444947070: Commit#3/write#4+0us] kills-in-commit=1/1 final boot: RESUME 5 47 violations: none
+ok seed=10924500100331106623 [seed 10924500100331106623: Commit#3/write#2+23872us Commit#1+24962us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=965601995072255384 [seed 965601995072255384: Commit#2/write#2+0us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=836263552451130521 [seed 836263552451130521: Commit#2/write#3+3599us] kills-in-commit=1/1 final boot: RESUME 4 38 violations: none
+ok seed=15337716346124525149 [seed 15337716346124525149: Tick#17+13440us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=6458873610145207115 [seed 6458873610145207115: Commit#2+20612us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=10225455009335451284 [seed 10225455009335451284: BootReport#1/write#1+0us Commit#1/write#4+8372us BootReport#1/write#4+17329us] kills-in-commit=1/3 final boot: RESUME 4 38 violations: none
+ok seed=7447163168367433821 [seed 7447163168367433821: spawn+3661652us Commit#1+17306us] kills-in-commit=0/2 final boot: RESUME 133 1266 violations: none
+ok seed=16848661872926385146 [seed 16848661872926385146: spawn+3841451us] kills-in-commit=0/1 final boot: RESUME 146 1390 violations: none
+ok seed=8342883805772130591 [seed 8342883805772130591: spawn+1198626us Commit#1+21896us Tick#3+0us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=13215397011737467784 [seed 13215397011737467784: Tick#5+5277us] kills-in-commit=1/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=16758647668252496580 [seed 16758647668252496580: Commit#1/write#1+17850us Tick#23+3786us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=14574956799615057609 [seed 14574956799615057609: Tick#1+25873us Commit#1+26023us] kills-in-commit=1/2 final boot: RESUME 3 28 violations: none
+ok seed=63013964992582135 [seed 63013964992582135: spawn+1674248us BootReport#1/write#1+0us] kills-in-commit=1/2 final boot: RESUME 21 199 violations: none
+ok seed=16198180485562047351 [seed 16198180485562047351: Commit#1/write#1+0us Commit#2+19598us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=12568625750974401877 [seed 12568625750974401877: Commit#3+22721us Tick#22+22330us] kills-in-commit=1/2 final boot: RESUME 7 66 violations: none
+ok seed=5554666142866404217 [seed 5554666142866404217: Commit#3+125us BootReport#1/write#4+3307us Commit#2+12962us] kills-in-commit=1/3 final boot: RESUME 7 66 violations: none
+ok seed=15488066761908892620 [seed 15488066761908892620: Commit#3+0us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=3282913138557386537 [seed 3282913138557386537: Tick#17+10545us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=4529850664766863485 [seed 4529850664766863485: spawn+2782309us Commit#1/write#2+24551us BootReport#1+17320us] kills-in-commit=1/3 final boot: RESUME 92 876 violations: none
+ok seed=6942940198036752658 [seed 6942940198036752658: Commit#2+5631us spawn+3197607us] kills-in-commit=0/2 final boot: RESUME 96 914 violations: none
+ok seed=6394587352822542372 [seed 6394587352822542372: Commit#3+0us Commit#1/write#4+3404us BootReport#1+4798us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=1490945633894900879 [seed 1490945633894900879: BootReport#1+0us Commit#1/write#4+1132us] kills-in-commit=1/2 final boot: RESUME 2 19 violations: none
+ok seed=3947005627679366232 [seed 3947005627679366232: Commit#1/write#2+0us Commit#1/write#4+26588us Commit#3/write#2+8696us] kills-in-commit=1/3 final boot: RESUME 9 85 violations: none
+ok seed=18280956736104706023 [seed 18280956736104706023: Commit#2/write#2+23072us Tick#1+12302us Commit#1/write#2+6547us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=11740498252830118681 [seed 11740498252830118681: BootReport#1+17322us Commit#3+1220us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=14416351247240105977 [seed 14416351247240105977: Commit#3+0us Tick#13+23048us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=890507367120399748 [seed 890507367120399748: Commit#3+20160us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=473874535050865779 [seed 473874535050865779: Commit#2/write#1+27906us BootReport#1+7976us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=6424246341022448645 [seed 6424246341022448645: Tick#5+0us] kills-in-commit=0/1 final boot: NO VALID CHECKPOINT violations: none
+ok seed=5310213917725777286 [seed 5310213917725777286: BootReport#1+27620us] kills-in-commit=0/1 final boot: RESUME 1 9 violations: none
+ok seed=8177773404647615323 [seed 8177773404647615323: Commit#2+1458us Tick#2+22079us] kills-in-commit=0/2 final boot: RESUME 3 28 violations: none
+ok seed=16034295430812046903 [seed 16034295430812046903: Commit#1/write#3+21973us Commit#3/write#3+11883us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none
+ok seed=9302015213562746080 [seed 9302015213562746080: Commit#3/write#1+846us] kills-in-commit=0/1 final boot: RESUME 4 38 violations: none
+ok seed=9743733300606644401 [seed 9743733300606644401: Commit#3/write#2+23673us Commit#1/write#1+5657us Tick#19+5982us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=89164326404398314 [seed 89164326404398314: BootReport#1/write#3+20933us Commit#3+17569us] kills-in-commit=2/2 final boot: RESUME 5 47 violations: none
+ok seed=13433305362230804353 [seed 13433305362230804353: Commit#1+26807us Tick#21+1506us] kills-in-commit=0/2 final boot: RESUME 4 38 violations: none
+ok seed=5891542134464033840 [seed 5891542134464033840: Tick#23+1316us Commit#1+20710us Commit#2/write#2+6429us] kills-in-commit=0/3 final boot: RESUME 7 66 violations: none
+ok seed=7231400772103171643 [seed 7231400772103171643: BootReport#1/write#2+9952us Tick#26+7376us spawn+2824518us] kills-in-commit=2/3 final boot: RESUME 98 933 violations: none
+ok seed=17280037484791248440 [seed 17280037484791248440: Commit#1+20452us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=12284196850713012397 [seed 12284196850713012397: BootReport#1+25711us Commit#2/write#3+0us] kills-in-commit=1/2 final boot: RESUME 4 38 violations: none
+ok seed=9433204880241553411 [seed 9433204880241553411: Commit#2+3351us] kills-in-commit=0/1 final boot: RESUME 2 19 violations: none
+ok seed=14921026435231592049 [seed 14921026435231592049: Tick#19+26325us Commit#3+2426us BootReport#1/write#2+22785us] kills-in-commit=2/3 final boot: RESUME 6 57 violations: none
+ok seed=17508897099621031497 [seed 17508897099621031497: BootReport#1/write#3+19832us Tick#5+0us] kills-in-commit=1/2 final boot: RESUME 1 9 violations: none
+ok seed=13009702567540006951 [seed 13009702567540006951: BootReport#1/write#3+11613us spawn+3051218us Commit#1/write#2+15833us] kills-in-commit=0/3 final boot: RESUME 110 1047 violations: none
+ok seed=13692796188939930215 [seed 13692796188939930215: Tick#1+0us Tick#28+17401us Commit#2+14132us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=12737863116455524113 [seed 12737863116455524113: Commit#2+16286us BootReport#1+15622us spawn+1381990us] kills-in-commit=0/3 final boot: RESUME 15 142 violations: none
+ok seed=1169533944779165837 [seed 1169533944779165837: Commit#2/write#3+0us] kills-in-commit=0/1 final boot: RESUME 3 28 violations: none
+ok seed=16457095096122458006 [seed 16457095096122458006: Commit#2+0us Tick#18+0us Tick#27+5329us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=12426009302454686099 [seed 12426009302454686099: BootReport#1+0us BootReport#1+29505us] kills-in-commit=1/2 final boot: RESUME 1 9 violations: none
+ok seed=2719016319732989605 [seed 2719016319732989605: Commit#1+4560us Commit#2+0us Commit#3/write#1+23633us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=6622339903492084938 [seed 6622339903492084938: Commit#1/write#2+15038us] kills-in-commit=1/1 final boot: RESUME 2 19 violations: none
+ok seed=17277105427999444500 [seed 17277105427999444500: Commit#1+15914us Commit#1/write#4+1574us Commit#2+16713us] kills-in-commit=2/3 final boot: RESUME 6 57 violations: none
+ok seed=10298623694538339541 [seed 10298623694538339541: BootReport#1/write#3+12373us Tick#28+159us Commit#2/write#2+5472us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=10786677789195415852 [seed 10786677789195415852: Commit#3/write#1+29883us Tick#8+22548us Tick#13+13397us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=7344292847168179420 [seed 7344292847168179420: Commit#1+4337us Tick#3+0us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=11762802141141217316 [seed 11762802141141217316: BootReport#1/write#1+0us Tick#8+25793us Commit#3+7783us] kills-in-commit=2/3 final boot: RESUME 4 38 violations: none
+ok seed=7485015095444666885 [seed 7485015095444666885: Commit#3+0us Commit#1+19459us BootReport#1+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=665938724448096471 [seed 665938724448096471: BootReport#1+0us Commit#1+3035us] kills-in-commit=0/2 final boot: RESUME 1 9 violations: none
+ok seed=17192162097168935720 [seed 17192162097168935720: BootReport#1/write#2+15369us BootReport#1+0us] kills-in-commit=1/2 final boot: RESUME 1 9 violations: none
+ok seed=9379546779041322526 [seed 9379546779041322526: Tick#6+0us spawn+2549556us Tick#15+29416us] kills-in-commit=0/3 final boot: RESUME 85 809 violations: none
+ok seed=9302613357142208015 [seed 9302613357142208015: Commit#3/write#2+0us Tick#4+20451us Commit#2+3489us] kills-in-commit=1/3 final boot: RESUME 6 57 violations: none
+ok seed=2665270603183158742 [seed 2665270603183158742: Commit#3+93us Tick#1+0us Commit#2+0us] kills-in-commit=0/3 final boot: RESUME 5 47 violations: none
+ok seed=12320150138552079312 [seed 12320150138552079312: Commit#3+24806us Tick#16+22253us] kills-in-commit=0/2 final boot: RESUME 6 57 violations: none
+ok seed=13958525217884074850 [seed 13958525217884074850: Tick#7+6846us Commit#3+19004us BootReport#1/write#1+14180us] kills-in-commit=0/3 final boot: RESUME 6 57 violations: none
+ok seed=12546956221087539045 [seed 12546956221087539045: Commit#1/write#4+10895us Tick#22+25505us] kills-in-commit=0/2 final boot: RESUME 5 47 violations: none
+ok seed=5957466631031881252 [seed 5957466631031881252: spawn+1084622us Tick#9+0us] kills-in-commit=0/2 final boot: NO VALID CHECKPOINT violations: none
+ok seed=9186374564394460424 [seed 9186374564394460424: Commit#2/write#1+0us spawn+395084us] kills-in-commit=1/2 final boot: RESUME 2 19 violations: none
+ok seed=9132425059761624527 [seed 9132425059761624527: Tick#25+9626us Commit#3+0us Tick#21+9820us] kills-in-commit=0/3 final boot: RESUME 8 76 violations: none
+ok seed=11245915767778075739 [seed 11245915767778075739: Commit#2/write#4+23130us BootReport#1/write#4+5313us] kills-in-commit=0/2 final boot: RESUME 7 66 violations: none

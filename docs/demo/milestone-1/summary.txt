@@ -1,0 +1,8 @@
+boot 1: NO VALID CHECKPOINT; 0 RETAIN lines; 16 commits read, the last COMMIT 16 152; SIGKILL 2031 ms after QEMU started; 10 pictures, from EPOCH 0 COUNTER 0 to EPOCH 16 COUNTER 152
+boot 2: RESUME 16 152; 8 RETAIN lines (epochs 9 to 16); 6 commits read, the last COMMIT 22 209; SIGKILL 1616 ms after QEMU started; 7 pictures, from EPOCH 16 COUNTER 152 to EPOCH 22 COUNTER 209
+boot 3: RESUME 15 142; 8 RETAIN lines (epochs 15 to 22); 4 commits read, the last COMMIT 26 180; SIGKILL 1134 ms after QEMU started; 3 pictures, from EPOCH 15 COUNTER 142 to EPOCH 26 COUNTER 180
+boot 4: RESUME 26 180; 8 RETAIN lines (epochs 19 to 26); 13 commits read, the last COMMIT 39 304; SIGKILL 1331 ms after QEMU started; 8 pictures, from EPOCH 26 COUNTER 180 to EPOCH 38 COUNTER 295
+boot 2 resumed the newest epoch: RESUME 16 152
+boot 3 asked for epoch 15 and resumed it: RESUME 15 142; its first COMMIT is epoch 23, one past the newest on the device
+boot 4 resumed the newest epoch, RESUME 26 180, and lists epoch 23 with parent 15
+pictures that could not be read (taken while the kernel was drawing, 5 times in a row): 0

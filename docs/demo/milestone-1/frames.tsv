@@ -1,0 +1,29 @@
+file	boot	ms	epoch	counter	last serial line read
+boot1-000.ppm	1	1376	0	0	TICK 9
+boot1-001.ppm	1	1448	1	9	# DELTA epoch 1 parent 0: 37 of 37 cells written
+boot1-002.ppm	1	1518	3	28	TICK 38
+boot1-003.ppm	1	1591	6	57	# DELTA epoch 6 parent 5: 3 of 37 cells written
+boot1-004.ppm	1	1658	8	76	TICK 85
+boot1-005.ppm	1	1728	9	85	TICK 95
+boot1-006.ppm	1	1798	11	104	TICK 114
+boot1-007.ppm	1	1868	12	114	TICK 123
+boot1-008.ppm	1	1938	14	133	TICK 142
+boot1-009.ppm	1	2010	16	152	# DELTA epoch 16 parent 15: 3 of 37 cells written
+boot2-000.ppm	2	1159	16	152	TICK 153
+boot2-001.ppm	2	1231	17	161	# DELTA epoch 17 parent 16: 3 of 37 cells written
+boot2-002.ppm	2	1301	18	171	TICK 180
+boot2-003.ppm	2	1371	19	180	TICK 190
+boot2-004.ppm	2	1440	20	190	TICK 199
+boot2-005.ppm	2	1510	21	199	TICK 209
+boot2-006.ppm	2	1583	22	209	TICK 219
+boot3-000.ppm	3	961	15	142	TICK 143
+boot3-001.ppm	3	1032	25	171	# DELTA epoch 25 parent 24: 3 of 37 cells written
+boot3-002.ppm	3	1102	26	180	# DELTA epoch 26 parent 25: 3 of 37 cells written
+boot4-000.ppm	4	811	26	180	TICK 190
+boot4-001.ppm	4	883	27	190	TICK 199
+boot4-002.ppm	4	953	29	209	# DELTA epoch 29 parent 28: 3 of 37 cells written
+boot4-003.ppm	4	1022	30	219	TICK 228
+boot4-004.ppm	4	1092	32	238	TICK 247
+boot4-005.ppm	4	1162	34	257	TICK 263
+boot4-006.ppm	4	1233	36	276	# DELTA epoch 36 parent 35: 3 of 37 cells written
+boot4-007.ppm	4	1303	38	295	TICK 304

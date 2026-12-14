@@ -59,6 +59,10 @@ the map from RED table rows to tests.
   recorder do. The screen changes only at the boot report and after a `COMMIT`. The
   boot's first screen is drawn after the `RETAIN` lines, so a picture taken at the
   boot report can catch a screen not drawn yet; take it at the first `TICK`.
+- The two demo recorders (`examples/record_demo.rs`, `examples/record_history_demo.rs`)
+  share `examples/recorder/mod.rs` as a module. Do not rename it to
+  `examples/recorder.rs` or give the directory a `main.rs`: Cargo would build it as an
+  example of its own. `cargo clippy --all-targets` lints all three.
 - `src/screen.rs` compiles the kernel's `font.rs` by path and repeats the layout
   constants of the kernel's `framebuffer.rs`. Change the layout in both.
 - QEMU option lists split at commas; a comma in a path is doubled (`escape_commas`).

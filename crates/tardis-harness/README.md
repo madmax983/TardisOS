@@ -110,7 +110,9 @@ of the transcript.
 | `tests/scenarios/` | The RED table rows, written against a `Rig` |
 | `tests/model/` | The scenarios and the session against the model machine |
 | `tests/qemu/` | The scenarios against the kernel under QEMU |
-| `examples/record_demo.rs` | The recorder behind `scripts/record-demo.sh` and `docs/demo/` |
+| `examples/record_demo.rs` | The Milestone 0 recorder behind `scripts/record-demo.sh` and `docs/demo/` |
+| `examples/record_history_demo.rs` | The Milestone 1 recorder behind `scripts/record-history-demo.sh` and `docs/demo/milestone-1/`: a kill, a resume of the newest epoch, a boot into the oldest retained epoch, and a boot that lists the new epoch as its child |
+| `examples/recorder/mod.rs` | What the two recorders share: one boot with screendumps from the first `TICK` and a kill at a host-clock instant |
 | `tests/golden/` | Digests of the slots at epoch 4, and of the live image after a run with a boot into the past, for determinism across hosts |
 
 ## The RED table rows
@@ -169,7 +171,7 @@ fit, Decoder fuzz) are mapped in `crates/tardis-slot/README.md`.
 
 `display::a_screendump_shows_the_framebuffer` is not a row: it checks that the harness can
 take a picture through QMP. `display::the_screen_follows_the_counter_across_a_kill` is
-not a row either; it is the test behind the recorded demo of the definition of done. It
+not a row either; it is the test behind the recorded demo of the Milestone 0 definition of done. It
 reads the epoch and the counter off screendumps (`src/screen.rs`) and requires each to be
 a state the serial line reported in the same boot, and the picture after a kill and a
 reboot to show a counter at or after the last acknowledged commit. Both run only under

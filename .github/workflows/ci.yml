@@ -64,8 +64,10 @@ jobs:
       - run: cargo llvm-cov -p tardis-slot --fail-under-lines 85
       - run: cargo llvm-cov -p tardis-epoch --fail-under-lines 85
       - run: cargo llvm-cov -p tardis-harness --lib --bins --test model --fail-under-lines 85
-      # The fuzz crate is its own workspace; it is formatted with the pinned toolchain.
+      # The fuzz crates are workspaces of their own; they are formatted with the pinned toolchain.
       - working-directory: crates/tardis-slot/fuzz
+        run: cargo fmt --check
+      - working-directory: crates/tardis-epoch/fuzz
         run: cargo fmt --check
 
   verus:
@@ -90,7 +92,7 @@ jobs:
       - run: scripts/verify.sh
 
   fuzz:
-    name: fuzz crate (clippy, build)
+    name: fuzz crates (clippy, build)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -99,6 +101,10 @@ jobs:
       - working-directory: crates/tardis-slot/fuzz
         run: cargo +nightly clippy --all-targets -- -D warnings
       - working-directory: crates/tardis-slot
+        run: cargo +nightly fuzz build
+      - working-directory: crates/tardis-epoch/fuzz
+        run: cargo +nightly clippy --all-targets -- -D warnings
+      - working-directory: crates/tardis-epoch
         run: cargo +nightly fuzz build
 
   # The kill run of the definition of done: ten parts with different seeds, 1,000

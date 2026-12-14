@@ -96,11 +96,13 @@ cargo verus "$subcommand" -p tardis-slot -p tardis-epoch 2>&1 | tee "$log"
 # off in a Cargo.toml: each crate's result line must show work done. A result line
 # belongs to the crate whose `Checking` line came last before it.
 result_of() {
-    awk -v crate="$1" '
+    # Cargo colours its output when CARGO_TERM_COLOR=always (as in CI), so the escape
+    # sequences are stripped before the `Checking` lines are matched.
+    sed -E 's/\x1b\[[0-9;]*m//g' "$log" | awk -v crate="$1" '
         /^ *Checking / { current = $2 }
         /verification results:: [0-9]+ verified, [0-9]+ errors/ { if (current == crate) line = $0 }
         END { print line }
-    ' "$log"
+    '
 }
 
 # The floors are a little below the current counts (tardis-slot 171, tardis-epoch 288),

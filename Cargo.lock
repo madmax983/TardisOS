@@ -638,6 +638,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tardis-epoch"
+version = "0.1.0"
+dependencies = [
+ "tardis-slot",
+ "vstd",
+]
+
+[[package]]
 name = "tardis-harness"
 version = "0.1.0"
 dependencies = [

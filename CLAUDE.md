@@ -2,9 +2,11 @@
 
 Read `README.md` first (overview, crate map, commands), then the design in
 `docs/milestone-0.md` and the decisions in `docs/adr/0001-milestone-0-decisions.md`.
+Milestone 1 is designed in `docs/milestone-1.md`, decided in
+`docs/adr/0002-milestone-1-decisions.md`, and under way in `crates/tardis-epoch`.
 Each crate has its own `CLAUDE.md` with the rules and the things that bite there:
-`crates/tardis-slot/CLAUDE.md`, `crates/tardis-kernel/CLAUDE.md`,
-`crates/tardis-harness/CLAUDE.md`.
+`crates/tardis-slot/CLAUDE.md`, `crates/tardis-epoch/CLAUDE.md`,
+`crates/tardis-kernel/CLAUDE.md`, `crates/tardis-harness/CLAUDE.md`.
 
 ## Fixed decisions
 
@@ -45,8 +47,9 @@ cargo clippy --all-targets -- -D warnings                                  # hos
 cargo clippy -p tardis-kernel --target x86_64-unknown-none -- -D warnings  # kernel; again with --all-features
 cargo clippy -p tardis-kernel --lib --tests -- -D warnings                 # the kernel's host unit tests
 cargo test -p tardis-kernel --lib                                          # pure kernel code, on the host
-scripts/verify.sh --fast                                                   # Verus, tardis-slot only
+scripts/verify.sh --fast                                                   # Verus, tardis-slot and tardis-epoch
 cargo test -p tardis-slot
+cargo test -p tardis-epoch
 cargo test -p tardis-harness --lib --test model                            # no QEMU needed
 scripts/build-kernel.sh && cargo test -p tardis-harness --test qemu        # the kernel under QEMU
 ```
@@ -67,7 +70,8 @@ scripts/build-kernel.sh && cargo test -p tardis-harness --test qemu        # the
 - No TODO, FIXME or stubs.
 - A bug gets a regression test and a row in the RED table of `docs/milestone-0.md`
   before it is fixed.
-- Do not edit `crates/tardis-slot/src` without running `scripts/verify.sh`.
+- Do not edit `crates/tardis-slot/src` or `crates/tardis-epoch/src` without running
+  `scripts/verify.sh`.
 
 ## When checkpoint bytes change on purpose
 

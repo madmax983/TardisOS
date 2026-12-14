@@ -39,7 +39,7 @@ jobs:
           echo "$HOME/limine" >> "$GITHUB_PATH"
           echo "LIMINE_DIR=$HOME/limine" >> "$GITHUB_ENV"
       - run: cargo fmt --all --check
-      - run: verusfmt --check crates/tardis-slot/src/*.rs
+      - run: verusfmt --check crates/tardis-slot/src/*.rs crates/tardis-epoch/src/*.rs
       - run: cargo clippy --all-targets -- -D warnings
       - run: scripts/test-verify-guard.sh
       # The kernel is linted three ways: for its target, with its optional feature (or
@@ -60,7 +60,9 @@ jobs:
       # The pure parts of the kernel, on the host.
       - run: cargo test -p tardis-kernel --lib
       - run: cargo build -p tardis-slot --target x86_64-unknown-none
+      - run: cargo build -p tardis-epoch --target x86_64-unknown-none
       - run: cargo llvm-cov -p tardis-slot --fail-under-lines 85
+      - run: cargo llvm-cov -p tardis-epoch --fail-under-lines 85
       - run: cargo llvm-cov -p tardis-harness --lib --bins --test model --fail-under-lines 85
       # The fuzz crate is its own workspace; it is formatted with the pinned toolchain.
       - working-directory: crates/tardis-slot/fuzz

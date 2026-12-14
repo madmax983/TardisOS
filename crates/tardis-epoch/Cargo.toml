@@ -1,0 +1,23 @@
+[package]
+name = "tardis-epoch"
+description = "Verified epoch model for TardisOS: retained roots, cell deltas, block allocation and retention over tardis-slot."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+vstd = { workspace = true, features = ["alloc"] }
+tardis-slot = { workspace = true }
+
+# Opts the crate into `cargo verus verify` / `cargo verus focus`.
+[package.metadata.verus]
+verify = true
+
+[lints]
+workspace = true
+
+# One integration test binary, `tests/epoch/main.rs`, found by Cargo without a `[[test]]`
+# entry.

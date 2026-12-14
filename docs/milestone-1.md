@@ -56,11 +56,12 @@ learn that the device is longer than two slots (open decision 8).
 - A commit never writes a block that the root it would fall back to refers to.
 - The store of an epoch equals its parent's store with its delta applied, and a commit
   writes exactly the blocks of its delta.
-- After any crash, the recovered root holds the K epochs that last reached their commit
-  point. Every acknowledged epoch newer than the oldest of them is among them.
+- After any crash, the recovered root holds the last K epochs that reached their commit
+  point (whose root became durable). Every acknowledged epoch at least as new as the
+  oldest of them is among them.
 - With a geometry that passes the build-time check, a commit never runs out of blocks.
 - Root bytes and block placement are a function of the previous root, the epoch resumed
-  from and the new store.
+  from, its store as the live image reads it, and the new store.
 
 **Must be observably true (tests, under QEMU):**
 
@@ -191,7 +192,40 @@ pages of which each epoch touches one or two (open decision 7).
 
 ## SPEC: Verus epoch model
 
-This stub has not been run through Verus, and it is a sketch of the abstract layer only.
+**Status: written and verified** in `crates/tardis-epoch` (lemmas 1 to 8; see its README
+for the invariant table and lemma names). The sketch below is kept as it was reviewed.
+What the real model does differently, and why:
+
+- A root is a map from epoch to entry, not a sequence. The checkpoint it is stored in is
+  a map from cell id to value already, so ordering and unique epochs hold by
+  construction and the newest epoch is the largest key.
+- `holds` is gone. `read` checks each block against the length and hash in its entry, as
+  recovery does, and returns the bytes it found. The proofs show those bytes are the
+  committed ones by framing: no step writes a block that a root a crash or a read can
+  find refers to. The hash check then passes because equal values have equal hashes;
+  nothing infers a value from its hash.
+- The entry codec is a parameter (`Codec`, a pair of specification functions). The
+  proofs need only that decoding inverts encoding on the roots committed; the byte-level
+  codec of the next build step provides that.
+- `epoch_step` is `machine::step`, over a machine whose arena has a durable copy, a copy
+  that reads return and a set of blocks with a write pending, and whose slots are
+  either quiet or in the state a failed `commit_exec` leaves, described only by
+  `tardis-slot`'s contract (`commit_outcome`). Step 1 and 2 of the protocol are one step,
+  `Start`, which plans only after its flush succeeded; `witness_flush_is_needed` shows a
+  concrete crash that destroys a retained epoch when a plan is made without that flush.
+- The delta is `next.restrict(changed(parent, next))` with a `filter`: sets in this
+  `vstd` are finite, and `Set::new` returns an `Option`.
+- The spine lemma also states that an epoch retained before and after a step has the
+  same entry; what the new entry reads as is in `commit_reads_back` (at the
+  acknowledgement) and `lemma_resolve` (when a crash or a flush finds the root of a
+  failed slot commit).
+- J4 and J6, and the two boundary items they come from, are made precise: an epoch
+  reaches its commit point when its root becomes durable (a header write that a crash
+  tears does not count, and with the old wording J4 was false for it), and the plan
+  depends on the resumed epoch's store as well, which the live image determines.
+
+The original sketch: it has not been run through Verus, and it is a sketch of the
+abstract layer only.
 Known gaps, to be closed when the spec is written for real: `holds(a, r)` means "block
 `r.block` of the arena has the value committed under `r`" and is defined by the history,
 not by a hash; `epoch_step` is left without a body; `recover_root` decodes the recovered
@@ -274,9 +308,9 @@ pub proof fn retained_epochs_stable(pre: Machine, post: Machine)
 | J1 | Retained epochs are readable | For the root `recover` returns, every entry reads as the store committed under its epoch. |
 | J2 | Deltas are sound | `store(e) == apply(store(parent(e)), delta(e))`, and commit `e` writes exactly the blocks of `delta(e)`. |
 | J3 | The fallback is never written | A commit writes only blocks outside `referenced(good root)`. |
-| J4 | Retention | After any crash the recovered root holds the K epochs that last reached their commit point; every acknowledged epoch newer than the oldest of them is among them. An epoch that reached its commit point and was never acknowledged takes a place in the K. |
+| J4 | Retention | After any crash the recovered root holds the last K epochs that reached their commit point, where an epoch reaches it when its root becomes durable: a flush returns after its header write, or a crash keeps that write. Every acknowledged epoch at least as new as the oldest of them is among them. An epoch that reached its commit point and was never acknowledged takes a place in the K. |
 | J5 | Space | With an accepted geometry, allocation always succeeds. |
-| J6 | Determinism | The new root and the placement of every block are a function of the previous root, the epoch resumed from and the new store. |
+| J6 | Determinism | The new root and the placement of every block are a function of the previous root, the epoch resumed from, that epoch's store (what the live image reads for it) and the new store. |
 | J7 | History only grows | A commit after a boot into epoch E has an epoch above every epoch in the root and parent E, and changes what no retained epoch reads as. |
 
 **Proof order**

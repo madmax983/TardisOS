@@ -6,8 +6,8 @@ Verified two-slot checkpoint storage for TardisOS. The design is in
 ## Verify
 
 ```sh
-scripts/verify.sh          # what CI runs: cargo verus verify -p tardis-slot
-scripts/verify.sh --fast   # cargo verus focus -p tardis-slot, skips re-verifying vstd
+scripts/verify.sh          # what CI runs: cargo verus verify -p tardis-slot -p tardis-epoch
+scripts/verify.sh --fast   # cargo verus focus, skips re-verifying vstd
 ```
 
 Run from the repository root. The script needs `verus` and `cargo-verus` 0.2026.12.06 on

@@ -2,10 +2,9 @@
 
 Definition of done: "The determinism test with history passes on two separate hosts."
 
-Status: **one host.** Three runs in the development container pass and match the
-committed digests. The second host is a CI run on GitHub of the Milestone 1 head; it
-has not happened yet, so the box in `docs/milestone-1.md` stays unticked until a green
-run can be cited here, as `determinism-two-hosts.md` does for Milestone 0.
+Status: **two hosts.** Three runs in the development container pass and match the
+committed digests, and so does CI run 49255512654 on a GitHub-hosted runner (section
+"The second host").
 
 ## What the tests check
 
@@ -58,5 +57,18 @@ included) passed on the same host before each commit of the close-out.
 `.github/workflows/ci.yml`, job "fmt, clippy, tests, no_std build, coverage", runs
 `scripts/build-kernel.sh` and `cargo test`, which includes all five tests, on a
 GitHub-hosted `ubuntu-24.04` runner that checks out the same golden files. A green run
-of that job at the Milestone 1 head is the second host. Record its run and job URLs
-here, with the runner image and QEMU package from its log, before ticking the box.
+of that job at the Milestone 1 head is the second host.
+
+### Recorded
+
+- Run: <https://github.com/madmax983/TardisOS/actions/runs/49255512654>, job
+  <https://github.com/madmax983/TardisOS/actions/runs/49255512654/job/151536022087>, at
+  commit `57c6565`, on 2026-12-14.
+- Runner image `ubuntu-24.04`, version 20261111.635; QEMU package
+  `qemu-system-x86 1:8.2.2+ds-0ubuntu1.20`.
+- The log shows `determinism::golden ... ok`, `determinism::golden_history ... ok`,
+  `determinism::two_runs_are_identical ... ok`, `determinism::a_reboot_changes_no_bytes
+  ... ok` and `determinism::a_recommit_reproduces_the_bytes ... ok`, and
+  `test result: ok. 32 passed; 0 failed` for the QEMU suite. The golden files it compared
+  against were written on the development container, so the two hosts agree byte for
+  byte.

@@ -215,17 +215,16 @@ the determinism test, with the current QEMU command line.
 | The determinism test on two hosts | [`docs/evidence/determinism-two-hosts.md`](docs/evidence/determinism-two-hosts.md) |
 | Coverage of the host crates, the encode benchmark | [`docs/evidence/coverage.md`](docs/evidence/coverage.md) |
 
-**Milestone 1** has nine of the eleven boxes of its definition of done in
-[`docs/milestone-1.md`](docs/milestone-1.md) ticked. The two left need a CI run on
-GitHub of the Milestone 1 head: the second host of the determinism test with history,
-and "CI is green end to end". Every gate is green on the development container.
+**Milestone 1** is done: all eleven boxes of its definition of done in
+[`docs/milestone-1.md`](docs/milestone-1.md) are ticked, the last two on CI run
+49255512654 at commit `57c6565`.
 
 | Milestone 1 evidence | Where |
 |---|---|
 | The recorded demo: a kill, a resume of the newest epoch, a boot into an older epoch that commits on | [`docs/demo/milestone-1/`](docs/demo/milestone-1/README.md) |
 | 1,000 kill schedules with history without a failure | `docs/evidence/milestone-1-kill-schedules-1000.log` |
 | One hour of the entry and root decoder fuzz targets without a finding | [`docs/evidence/milestone-1-fuzz-one-hour.md`](docs/evidence/milestone-1-fuzz-one-hour.md) |
-| The determinism test with history: three local runs, the second host still to come | [`docs/evidence/milestone-1-determinism.md`](docs/evidence/milestone-1-determinism.md) |
+| The determinism test with history: three local runs and a GitHub-hosted runner | [`docs/evidence/milestone-1-determinism.md`](docs/evidence/milestone-1-determinism.md) |
 | Coverage of every crate, the delta-commit and encode benchmarks | [`docs/evidence/milestone-1-coverage.md`](docs/evidence/milestone-1-coverage.md) |
 
 What it does not show is in the ADRs, sections "Trusted, and not covered by a proof or a

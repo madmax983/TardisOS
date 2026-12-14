@@ -290,7 +290,7 @@ pub proof fn lemma_plan_root(cfg: Config, m: Machine, p: Plan)
     lemma_plan_epochs(cfg, m, p);
     lemma_plan_writes(cfg, m, p);
     // The delta, and why an unchanged cell holds the resumed store's value.
-    if p.good is Some {
+    if p.good is Some && g.entries.dom().contains(p.resumed) {
         assert(g == good(cfg, m).unwrap());
         assert(p.base.dom() == cfg.cells);
         delta_apply(p.base, p.store);
@@ -651,6 +651,7 @@ pub proof fn lemma_base_is_live(cfg: Config, m: Machine, p: Plan)
         inv(cfg, m),
         plan_ok(cfg, m, p),
         p.good is Some,
+        p.good.unwrap().entries.dom().contains(p.resumed),
     ensures
         read(m.arena, p.good.unwrap().entries[p.resumed]) == Some(p.base),
 {
@@ -1019,10 +1020,10 @@ pub proof fn past_boot_extends(cfg: Config, m: Machine, m2: Machine, p: Plan)
         inv(cfg, m),
         step(cfg, m, m2, Step::Start(p)),
         p.good is Some,
+        p.good.unwrap().entries.dom().contains(p.resumed),
     ensures
         inv(cfg, m2),
         good(cfg, m2) == p.good,
-        p.good.unwrap().entries.dom().contains(p.resumed),
         forall|ep: nat| #[trigger] p.good.unwrap().entries.dom().contains(ep) ==> ep < p.epoch(),
         forall|x: nat| #[trigger] m2.reached.contains(x) ==> x < p.epoch(),
         p.root(cfg).entries.dom().contains(p.epoch()),

@@ -198,7 +198,11 @@ pub open spec fn start_ok(cfg: Config, m: Machine, p: Plan) -> bool {
     &&& m.phase is Idle
     &&& p.good == rec_root(cfg.codec, view(m.slots))
     &&& match p.good {
-        Some(r) => r.entries.dom().contains(p.resumed) && p.base == m.stores[p.resumed],
+        Some(r) => p.resumed < p.epoch() && if r.entries.dom().contains(p.resumed) {
+            p.base == m.stores[p.resumed]
+        } else {
+            p.base == Map::<tardis_slot::algebra::CellId, Value>::empty()
+        },
         None => p.resumed == 0 && p.base == Map::<tardis_slot::algebra::CellId, Value>::empty(),
     }
     &&& p.store.dom() == cfg.cells
@@ -389,7 +393,11 @@ pub open spec fn plan_ok(cfg: Config, m: Machine, p: Plan) -> bool {
     &&& m.slots is Quiet
     &&& p.good == good(cfg, m)
     &&& match p.good {
-        Some(r) => r.entries.dom().contains(p.resumed) && p.base == m.stores[p.resumed],
+        Some(r) => p.resumed < p.epoch() && if r.entries.dom().contains(p.resumed) {
+            p.base == m.stores[p.resumed]
+        } else {
+            p.base == Map::<tardis_slot::algebra::CellId, Value>::empty()
+        },
         None => p.resumed == 0 && p.base == Map::<tardis_slot::algebra::CellId, Value>::empty(),
     }
     &&& p.store.dom() == cfg.cells

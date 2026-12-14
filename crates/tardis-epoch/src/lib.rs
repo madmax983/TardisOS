@@ -6,11 +6,14 @@
 //! entry per retained epoch, naming for each cell the block that holds its value. Two
 //! epochs that hold the same value for a cell share its block.
 //!
-//! This build step is the abstract layer only: specifications and proofs over a model
-//! of the machine, lemmas 1 to 8 of the design's proof order. The executable commit and
-//! recovery, the byte-level entry codec and the refinement proof (lemma 9) are the next
-//! steps. The crate is `no_std` and is consumed like `tardis-slot`: `scripts/verify.sh`
-//! verifies it with Verus, and a plain `cargo build` erases the ghost code.
+//! The crate has two layers. The abstract layer specifies and proves a model of the
+//! machine: lemmas 1 to 8 of the design's proof order. The executable layer is the
+//! entry codec, the root decoder, the planner, the commit ([`commit_epoch`]) and
+//! recovery ([`read_root`], [`read_epoch`], [`recover_epoch`]), each verified against
+//! that model; lemma 9 (`refinement::bytes_refine_epochs`) closes the gap between the
+//! bytes on the device and the machine. The crate is `no_std` (it needs `alloc`) and is
+//! consumed like `tardis-slot`: `scripts/verify.sh` verifies it with Verus, and a plain
+//! `cargo build` erases the ghost code.
 //!
 //! The design is in `docs/milestone-1.md` and the decisions in
 //! `docs/adr/0002-milestone-1-decisions.md`.
@@ -28,12 +31,23 @@
 //! | [`proofs`] | Lemma 4 `retained_epochs_stable`, 5 `commit_reads_back`, 6 `retention_window`, 7 `past_boot_extends` |
 //! | [`witness`] | A concrete trace that meets the lemmas' preconditions, and why the flush before planning is needed |
 //! | [`types`] | The executable newtypes [`BlockNo`] and [`Retention`] |
+//! | [`layout`] | [`Layout`]: slot size, arena blocks, K, cell ids; the check that K stores and a delta fit |
+//! | [`error`] | [`EpochError`] and [`Damage`] |
+//! | [`entry`] | The entry's byte encoding as specifications; decoding inverts encoding both ways |
+//! | [`image`] | The executable codec ([`encode_entry`], [`decode_entry`]), [`RootImage`], [`Snapshot`] |
+//! | [`arena`] | Which bytes a block is; reading a block |
+//! | [`planner`] | The plan of a commit, computed by comparing bytes, verified against `plan` |
+//! | [`frame`] | What writing one block may change, as a closed predicate |
+//! | [`steps`] | The phases of a commit as closed predicates, for the commit's proofs |
+//! | [`commit`] | [`commit_epoch`] and [`commit_epoch_traced`], verified against the machine |
+//! | [`recover`] | [`read_root`], [`read_epoch`], [`recover_epoch`] |
+//! | [`refinement`] | Lemma 9 `bytes_refine_epochs`: the device's bytes refine the machine |
 //!
 //! # Trusted surface
 //!
 //! Nothing beyond `tardis-slot`'s. This crate declares no trusted item of its own, no
-//! assumption and no Verus attribute at all; `scripts/verify.sh` enforces that. In particular nothing assumes that
-//! a hash identifies its value: an entry reads back as its store because no step wrote
+//! assumption and no Verus attribute at all; `scripts/verify.sh` enforces that. In
+//! particular nothing assumes that a hash identifies its value: an entry reads back as its store because no step wrote
 //! the blocks it refers to (framing), never because a hash matched.
 #![no_std]
 // Verus generates undocumented `is_*` and `get_*` helpers for public enums. They exist
@@ -44,14 +58,33 @@
 #[allow(unused_imports)]
 use vstd::prelude::*;
 
+// The standard `alloc` crate, renamed: `alloc` is the module of the block allocator.
+extern crate alloc as heap;
+
 pub mod alloc;
+pub mod arena;
+pub mod commit;
 pub mod delta;
+pub mod entry;
+pub mod error;
+pub mod frame;
+pub mod image;
+pub mod layout;
 pub mod machine;
 pub mod plan;
+pub mod planner;
 pub mod proofs;
+pub mod recover;
+pub mod refinement;
 pub mod retain;
 pub mod root;
+pub mod steps;
 pub mod types;
 pub mod witness;
 
+pub use commit::{commit_epoch, commit_epoch_traced, Committed};
+pub use error::{Damage, EpochError};
+pub use image::{decode_entry, encode_entry, BlockRef, EntryImage, RootImage, Snapshot};
+pub use layout::{Layout, BLOCK_BYTES, BLOCK_SECTORS};
+pub use recover::{read_epoch, read_root, recover_epoch, Recovery};
 pub use types::{BlockNo, Retention};

@@ -103,7 +103,7 @@ result_of() {
     ' "$log"
 }
 
-# The floors are a little below the current counts (tardis-slot 171, tardis-epoch 78),
+# The floors are a little below the current counts (tardis-slot 171, tardis-epoch 288),
 # so that removing a few helper lemmas does not need an edit here but losing a module
 # does.
 check() {
@@ -118,4 +118,4 @@ check() {
     echo "verify.sh: $crate verified (${BASH_REMATCH[1]} items, 0 errors)"
 }
 check tardis-slot 160
-check tardis-epoch 70
+check tardis-epoch 270

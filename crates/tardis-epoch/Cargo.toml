@@ -21,3 +21,7 @@ workspace = true
 
 # One integration test binary, `tests/epoch/main.rs`, found by Cargo without a `[[test]]`
 # entry.
+
+[dev-dependencies]
+proptest = { workspace = true }
+iai-callgrind = { workspace = true }

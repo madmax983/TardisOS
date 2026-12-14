@@ -466,8 +466,8 @@ The house rules of Milestone 0 apply, with new newtypes `BlockNo` and `Retention
 
 Status: steps 1 to 4 are done. `tardis-epoch` verifies (lemmas 1 to 9, no assumption
 and no trusted item), its host tests pass, both fuzz targets exist, and the delta commit
-has an iai-callgrind baseline. The fuzz targets have run for ten minutes each without a
-finding; the hour of the definition of done is still to come.
+has an iai-callgrind baseline. The fuzz targets ran for ten minutes each without a
+finding then, and for the hour of the definition of done at the close-out.
 
 Steps 6 and 7 are done on the kernel side: the table task (32 table pages, 37 one-page
 cells), commits through `commit_epoch` with a RAM copy of the parent, the `RETAIN`
@@ -482,8 +482,15 @@ Step 5 is done, after the kernel rather than before it: the model machine commit
 recovers through `tardis-epoch`, the checkers are restated over history, every QEMU
 row above has a scenario that passes against the model and the kernel, and each new
 checker and scenario is shown to fail for a model with the defect. The kill schedules
-mix in boots into the past; 200 of them have run locally without a failure, with 65 of
-397 kills in the block writes of a commit. Step 8, the recorded demo, is next.
+mix in boots into the past.
+
+Step 8 is done, and with it the close-out: the recorded demo is in
+`docs/demo/milestone-1/` (`scripts/record-history-demo.sh`), and the evidence for the
+definition of done is in `docs/evidence/` under names that start with `milestone-1-`:
+1,000 kill schedules with history without a failure, an hour of each decoder fuzz target
+without a finding, coverage of every crate with the benchmarks run again, and three
+local runs of the determinism tests. Two boxes below wait for a CI run on GitHub of the
+Milestone 1 head: the second host of the determinism test, and "CI is green end to end".
 
 ## Open decisions
 
@@ -533,14 +540,16 @@ tight; and J7.
 
 ## Definition of done
 
-- [x] The nine open decisions are recorded in ADR 0002
-- [x] The Verus epoch model verifies, lemmas 1 to 9 proved, no `assume`, and no trusted assumption beyond Milestone 0's
-- [ ] Every Milestone 0 gate is still green, `tardis-slot`'s proofs over the widened device model included
-- [ ] Every test in the RED table exists and passes
-- [ ] Kill-anywhere with history has run at least 1,000 schedules without a failure
-- [ ] The determinism test with history passes on two separate hosts
-- [ ] The root decoder fuzz target has run for an hour with no findings
-- [ ] Host crates meet the coverage floor, and CI is green end to end
-- [x] The iai-callgrind baseline covers a delta commit next to the full encode
-- [ ] A recorded demo shows the counter resuming from the newest epoch after a kill, and from an older epoch on request
-- [ ] `CLAUDE.md`, README and public API doc comments cover the new crate and the changed contract
+Milestone 1 is done when every box below is ticked, with no TODO, FIXME or stub left in the crates.
+
+- [x] The nine open decisions are recorded in ADR 0002 (`docs/adr/0002-milestone-1-decisions.md`, sections 1 to 9 and the table "Decisions at a glance"; the choices made while building are in its two "Notes" sections)
+- [x] The Verus epoch model verifies, lemmas 1 to 9 proved, no `assume`, and no trusted assumption beyond Milestone 0's (`scripts/verify.sh`, the full run of 2026-12-14: `tardis-slot` 171 items and `tardis-epoch` 298 items, 0 errors; its strict guard finds no `assume`, `admit`, trusted item or `verifier::` attribute in `crates/tardis-epoch/src`)
+- [x] Every Milestone 0 gate is still green, `tardis-slot`'s proofs over the widened device model included (on the development container at the Milestone 1 head: `cargo fmt --all --check`, the four clippy commands of `CLAUDE.md`, `scripts/verify.sh`, the host tests, the QEMU tests, the coverage floors and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`; the Milestone 0 rows pass against the Milestone 1 kernel, judged by the restated checkers. That the same gates are green on GitHub is the CI box below)
+- [x] Every test in the RED table exists and passes (the maps "Rows and the host tests that check them" above; `cargo test -p tardis-slot` 109, `-p tardis-epoch` 40, `-p tardis-harness --lib --test model` 195, `-p tardis-kernel --lib` 29 and `-p tardis-harness --test qemu` 32 tests, 0 failed. The row "Root decoder fuzz" is the fuzz box below, "Kill anywhere, with history" the kill box)
+- [x] Kill-anywhere with history has run at least 1,000 schedules without a failure (`docs/evidence/milestone-1-kill-schedules-1000.log`: 1,000 schedules with distinct seeds, 0 failures, every boot judged by every checker; 1,986 kills, 400 of them in the block writes of a commit, 113 inside the slot commit before its commit point, 47 after it and before the acknowledgement; 510 of the killed boots, in 427 schedules, named an epoch. Sources of commit `cd4b5a7`; the head of the log names the QEMU version and the command)
+- [ ] The determinism test with history passes on two separate hosts (one host so far: `docs/evidence/milestone-1-determinism.md`, three local runs of the five determinism tests against the committed digests, `determinism::golden_history` included. Unticked until a green CI run on GitHub of the Milestone 1 head is recorded there as the second host)
+- [x] The root decoder fuzz target has run for an hour with no findings (`docs/evidence/milestone-1-fuzz-one-hour.md`, with both libFuzzer logs in full: `decode_root` 116,347,737 runs and `decode_entry` 533,571,903 runs in 3,701 s each, no artifact)
+- [ ] Host crates meet the coverage floor, and CI is green end to end (the floor is met: `docs/evidence/milestone-1-coverage.md`, `tardis-slot` 98.96%, `tardis-epoch` 98.58%, `tardis-harness` 98.65% of lines. Unticked until CI on GitHub has run green at the Milestone 1 head; the workflow now also lints and builds the `tardis-epoch` fuzz crate)
+- [x] The iai-callgrind baseline covers a delta commit next to the full encode (`crates/tardis-epoch/benches/commit.baseline.txt` next to `crates/tardis-slot/benches/encode.baseline.txt`; run again on 2026-12-14 with no change in any instruction count, `docs/evidence/milestone-1-coverage.md`: one changed cell of 64 costs 2,309,123 instructions, all 64 cost 7,174,110)
+- [x] A recorded demo shows the counter resuming from the newest epoch after a kill, and from an older epoch on request (`docs/demo/milestone-1/`: `demo.gif`, eight frames, four serial transcripts. Killed after `COMMIT 16 152`, the next boot prints `RESUME 16 152`; a later boot asks for epoch 15, prints `RESUME 15 142`, shows `EPOCH: 15`, `COUNTER: 142` and commits epoch 23 with parent 15. As tests: `history::boot_into_the_past`, `history::retained_epochs_are_listed`)
+- [x] `CLAUDE.md`, README and public API doc comments cover the new crate and the changed contract (`crates/tardis-epoch/CLAUDE.md` and `README.md`; the root `CLAUDE.md` and `README.md` and the kernel and harness ones describe `RETAIN`, `NO SUCH EPOCH`, `# DAMAGED BLOCK`, `resume_epoch` and the arena; `missing_docs` is a workspace lint, clippy runs with `-D warnings`, and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` passes)

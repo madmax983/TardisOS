@@ -308,6 +308,46 @@ Choices the decisions above left open, made while writing and verifying `tardis-
   anywhere in a commit, with the parent `recover_epoch` resumed; `start::witness_blank_device`
   shows a concrete all-zero device meets the first.
 
+## Notes from the kernel, the harness and the close-out (build steps 5 to 8)
+
+Choices made after build step 4, none of which reopens a decision above:
+
+- **The kernel's base is the store last acknowledged or resumed.** The kernel keeps it in
+  RAM (`Machine::base`) and passes it to `commit_epoch`, which replaces it only on `Ok`.
+  After a failed commit the base stays the acknowledged store, and `commit_epoch` reads
+  the root again and commits one past its newest epoch, so an epoch that reached its
+  commit point unacknowledged is skipped, never reused (decision 5's "epochs never
+  regress" in the presence of failures).
+- **Device size.** The slot stays at 256 sectors. The arena is sized at build time from
+  K and the task's 37 one-page cells by `Layout::required_arena_sectors`: 2,664 sectors
+  for K = 8 (`crates/tardis-harness/arena-sectors.txt`). The kernel's `build.rs` refuses
+  a file that is not exactly what the default K needs, so a larger `TARDIS_K` needs a new
+  file and new golden digests.
+- **Listing.** Every boot that found a root prints one `RETAIN` line per epoch of the
+  root, oldest first, with its parent and the counter its `COMMIT` announced; an epoch
+  that does not read back whole gets a `# DAMAGED BLOCK ...` line instead. That holds
+  after `NO VALID CHECKPOINT` over a damaged root too: the first review found that the
+  harness did not check the listing there, and the RED table has the row "RETAIN lines
+  over a damaged root".
+- **A boot killed while it lists.** It has printed only the oldest epochs. The harness
+  judges the newest epoch, the window and "the resumed epoch is listed" only for a boot
+  that printed a `TICK`, `COMMIT` or `HALT` after its report.
+- **Where kills land.** `kill::anywhere` classifies each kill by comparing the image with
+  the one before the boot, and fails a run of 50 schedules or more in which no kill
+  landed in the block writes of a commit. In the 1,000-schedule run of the definition of
+  done these landings were counted (`docs/evidence/milestone-1-kill-schedules-1000.log`: 400 of 1,986 kills).
+- **The model machine** commits and recovers through `tardis-epoch` itself, with nine
+  cells. It commits half as often as the kernel, so scenarios take epoch numbers from
+  the image or the transcript and compare cells by hash, never by count.
+- **Flush numbers under fault injection.** A commit asks for five flushes, but QEMU
+  answers a flush itself when nothing was written since the last one, so on a healthy
+  device three reach the image: after the arena blocks, after the root's payload, and
+  the final flush. `DiskFault::FlushFailsOnce(1..=3)` names those three.
+- **The demo** picks the oldest epoch the image retains after two boots and kills the
+  boot into the past within 20 ms of its fourth commit, so that fewer than K epochs are
+  made and the next boot still lists the new epoch with the old one as parent
+  (`docs/demo/milestone-1/`).
+
 ## Trusted, and not covered by a proof
 
 Nothing beyond Milestone 0 (ADR 0001 and `crates/tardis-slot/src/axioms.rs`). The first two

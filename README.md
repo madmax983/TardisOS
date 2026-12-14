@@ -50,6 +50,14 @@ counter and the epoch on the framebuffer. The serial line is the test oracle.
 
 ![The counter on the framebuffer, a kill, and the counter going on](docs/demo/demo.gif)
 
+The Milestone 1 demo, `scripts/record-history-demo.sh`, adds a boot into the past: after a
+kill and a resume of the newest epoch, a boot asks for the oldest retained epoch
+(`opt/tardis/resume_epoch`), comes back at its counter and commits on above every epoch
+on the device; the next boot lists that commit with the old epoch as its parent. The
+result is in [`docs/demo/milestone-1/`](docs/demo/milestone-1/README.md):
+
+![Four boots of one disk: counting, a kill, a resume, a boot into epoch 15, and its child](docs/demo/milestone-1/demo.gif)
+
 | QEMU flag | Why |
 |---|---|
 | `-accel tcg -smp 1 -icount shift=0,sleep=off,align=off` | The virtual clock is the instruction count, so the checkpoint trigger counts instructions |
@@ -66,7 +74,7 @@ counter and the epoch on the framebuffer. The serial line is the test oracle.
 | Crate | Role | Checked by |
 |---|---|---|
 | [`crates/tardis-slot`](crates/tardis-slot/README.md) | Two-slot checkpoint storage: codec, `recover_exec`, `commit_exec`, the `BlockDevice` trait. `no_std` | Verus proofs, host tests against a tearing device, fuzzing |
-| [`crates/tardis-epoch`](crates/tardis-epoch/README.md) | Milestone 1, in progress: retained roots and delta commits over `tardis-slot`. The verified model, and the executable commit and recovery verified against it; the kernel commits and recovers through it. `no_std` | Verus proofs, host tests against a tearing device, fuzzing, an instruction-count benchmark |
+| [`crates/tardis-epoch`](crates/tardis-epoch/README.md) | Milestone 1: retained roots and delta commits over `tardis-slot`. The verified model, and the executable commit and recovery verified against it; the kernel commits and recovers through it. `no_std` | Verus proofs, host tests against a tearing device, fuzzing, an instruction-count benchmark |
 | [`crates/tardis-kernel`](crates/tardis-kernel/README.md) | The kernel: boot, serial, virtio-blk, the counter task with its table of past values, the instruction-count trigger, commit and recovery through `tardis-epoch`, the framebuffer | Booted under QEMU by the harness; host unit tests for its pure code |
 | [`crates/tardis-harness`](crates/tardis-harness/README.md) | QEMU launcher, kill scheduler, serial parser, image corrupter, property checkers | Its own unit tests and a model machine |
 
@@ -74,24 +82,28 @@ counter and the epoch on the framebuffer. The serial line is the test oracle.
 flowchart LR
     subgraph host [Host]
         H[tardis-harness<br/>launch, kill, corrupt, check]
-        IMG[(slot image<br/>slot A, slot B)]
+        IMG[(checkpoint image<br/>slot A, slot B, arena of blocks)]
     end
     subgraph qemu [QEMU, instruction counting]
         subgraph kernel [tardis-kernel]
             T[counter task<br/>own pages and stack]
             TR[trigger<br/>N machine steps]
             M[machine<br/>stop, commit, resume]
-            S[tardis-slot<br/>verified commit and recovery]
+            E[tardis-epoch<br/>verified delta commit and recovery<br/>of the last K epochs]
+            S[tardis-slot<br/>verified slot commit and recovery]
             V[virtio-blk driver]
         end
     end
     TR -- interrupt --> M
-    M -- pages + registers --> S
+    M -- pages + registers --> E
+    E -- changed cells --> V
+    E -- root --> S
     S -- BlockDevice --> V
     V -- write, flush --> IMG
     M -- resume --> T
-    kernel -- serial: TICK, COMMIT, RESUME --> H
+    kernel -- serial: TICK, COMMIT, RESUME, RETAIN --> H
     H -- SIGKILL, damage --> IMG
+    H -- fw_cfg: halt_after_epoch, resume_epoch --> kernel
 ```
 
 ### Data flow of one checkpoint, and of a recovery
@@ -101,15 +113,16 @@ flowchart TD
     A[Task runs exactly N instructions] --> B[Trigger interrupt, on its own stack]
     B --> C[Registers from the interrupt frame]
     C --> D[Print TICK for each line the task published]
-    D --> E[Cells: context + code, state, ring, stack pages<br/>ascending cell ids, epoch + 1]
-    E --> F[tardis_slot::commit_exec:<br/>payload into the older slot, flush, header, flush]
+    D --> E[Cells: context page + 36 task pages, ascending cell ids]
+    E --> F[tardis_epoch::commit_epoch against the RAM copy of the parent:<br/>read the root, flush, changed cells into blocks free in that root, flush,<br/>new root of the last K epochs into the older slot with commit_exec]
     F -->|Ok| G[COMMIT epoch counter]
-    F -->|Err| X[# COMMIT FAILED, not acknowledged<br/>next stop: read the device, commit past what it holds]
+    F -->|Err| X[# COMMIT FAILED, not acknowledged<br/>the next commit reads the root again and commits past its newest epoch]
     G --> A
     X --> A
     K((kill at any instant)) -.-> R
-    R[Boot: tardis_slot::recover_exec] -->|valid slot, highest epoch| P[Restore pages and registers<br/>RESUME epoch counter]
-    R -->|no valid slot| Z[NO VALID CHECKPOINT + what the device looked like<br/>fresh task, epoch 0]
+    R[Boot: tardis_epoch::recover_epoch,<br/>the epoch named by resume_epoch or the newest] -->|epoch whole| P[Restore pages and registers<br/>RESUME epoch counter, RETAIN lines]
+    R -->|no root, or no epoch whole| Z[NO VALID CHECKPOINT + blank or damaged<br/>RETAIN lines of a damaged root, fresh task]
+    R -->|named epoch not retained or damaged| N[NO SUCH EPOCH or NO VALID CHECKPOINT<br/>RETAIN lines, HALT newest]
     P --> A
     Z --> A
 ```
@@ -189,12 +202,12 @@ which `build.rs` says).
 
 ## Status
 
-All eleven boxes of the definition of done in
+**Milestone 0** is done: all eleven boxes of the definition of done in
 [`docs/milestone-0.md`](docs/milestone-0.md) are ticked, each with a pointer to its
 evidence. CI run [47762166092](https://github.com/madmax983/TardisOS/actions/runs/47762166092) at commit `f5ddfe9` is green; it is also the second host of
 the determinism test, with the current QEMU command line.
 
-| Evidence | Where |
+| Milestone 0 evidence | Where |
 |---|---|
 | The recorded demo: the counter on the framebuffer, a kill, the counter going on | [`docs/demo/`](docs/demo/README.md) |
 | 1,000 kill schedules without a failure | `docs/evidence/kill-schedules-1000.log` |
@@ -202,5 +215,20 @@ the determinism test, with the current QEMU command line.
 | The determinism test on two hosts | [`docs/evidence/determinism-two-hosts.md`](docs/evidence/determinism-two-hosts.md) |
 | Coverage of the host crates, the encode benchmark | [`docs/evidence/coverage.md`](docs/evidence/coverage.md) |
 
-What it does not show is in the ADR, sections "Trusted, and not covered by a proof or a
-test" and "Not verified": real hardware, a host crash, and a second QEMU version.
+**Milestone 1** has nine of the eleven boxes of its definition of done in
+[`docs/milestone-1.md`](docs/milestone-1.md) ticked. The two left need a CI run on
+GitHub of the Milestone 1 head: the second host of the determinism test with history,
+and "CI is green end to end". Every gate is green on the development container.
+
+| Milestone 1 evidence | Where |
+|---|---|
+| The recorded demo: a kill, a resume of the newest epoch, a boot into an older epoch that commits on | [`docs/demo/milestone-1/`](docs/demo/milestone-1/README.md) |
+| 1,000 kill schedules with history without a failure | `docs/evidence/milestone-1-kill-schedules-1000.log` |
+| One hour of the entry and root decoder fuzz targets without a finding | [`docs/evidence/milestone-1-fuzz-one-hour.md`](docs/evidence/milestone-1-fuzz-one-hour.md) |
+| The determinism test with history: three local runs, the second host still to come | [`docs/evidence/milestone-1-determinism.md`](docs/evidence/milestone-1-determinism.md) |
+| Coverage of every crate, the delta-commit and encode benchmarks | [`docs/evidence/milestone-1-coverage.md`](docs/evidence/milestone-1-coverage.md) |
+
+What it does not show is in the ADRs, sections "Trusted, and not covered by a proof or a
+test", "Not verified" and "Trusted, and not covered by a proof": real hardware, a host
+crash, a second QEMU version, and (Milestone 1, decision 9) damage to a block that every
+epoch shares, which is reported but not survived.

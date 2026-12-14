@@ -1,0 +1,36 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Finished `release` profile [optimized + partial debuginfo] target(s) in 0.02s
+    Blocking waiting for file lock on package cache
+    Finished `release` profile [optimized + partial debuginfo] target(s) in 0.03s
+     Running `/workspace/target/x86_64-unknown-linux-gnu/release/decode_entry -artifact_prefix=/home/user/TardisOS/crates/tardis-epoch/fuzz/artifacts/decode_entry/ -max_total_time=3700 /home/user/TardisOS/crates/tardis-epoch/fuzz/corpus/decode_entry`
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 629951846
+INFO: Loaded 1 modules   (1027 inline 8-bit counters): 1027 [0x55af726b7270, 0x55af726b7673), 
+INFO: Loaded 1 PC tables (1027 PCs): 1027 [0x55af726b7678,0x55af726bb6a8), 
+INFO:       12 files found in /home/user/TardisOS/crates/tardis-epoch/fuzz/corpus/decode_entry
+INFO: -max_len is not provided; libFuzzer will not generate inputs larger than 4096 bytes
+INFO: seed corpus: files: 12 min: 24b max: 304b total: 1913b rss: 33Mb
+#13	INITED cov: 192 ft: 554 corp: 10/1417b exec/s: 0 rss: 35Mb
+#72	NEW    cov: 193 ft: 555 corp: 11/1440b lim: 304 exec/s: 0 rss: 36Mb L: 23/304 MS: 4 ChangeBit-ChangeByte-CopyPart-EraseBytes-
+#113	REDUCE cov: 193 ft: 555 corp: 11/1430b lim: 304 exec/s: 0 rss: 37Mb L: 13/304 MS: 1 EraseBytes-
+#287	REDUCE cov: 193 ft: 555 corp: 11/1429b lim: 304 exec/s: 0 rss: 38Mb L: 12/304 MS: 4 CopyPart-ChangeByte-ShuffleBytes-EraseBytes-
+#553	REDUCE cov: 193 ft: 555 corp: 11/1427b lim: 304 exec/s: 0 rss: 39Mb L: 10/304 MS: 1 EraseBytes-
+#859	REDUCE cov: 193 ft: 555 corp: 11/1424b lim: 304 exec/s: 0 rss: 40Mb L: 7/304 MS: 1 EraseBytes-
+#1109	REDUCE cov: 193 ft: 555 corp: 11/1422b lim: 304 exec/s: 0 rss: 40Mb L: 5/304 MS: 5 ShuffleBytes-InsertByte-ChangeByte-ChangeByte-EraseBytes-
+#1755	REDUCE cov: 193 ft: 555 corp: 11/1421b lim: 304 exec/s: 0 rss: 41Mb L: 4/304 MS: 1 EraseBytes-
+#2177	REDUCE cov: 193 ft: 555 corp: 11/1419b lim: 304 exec/s: 0 rss: 41Mb L: 2/304 MS: 2 ChangeByte-EraseBytes-
+#2398	REDUCE cov: 193 ft: 555 corp: 11/1418b lim: 304 exec/s: 0 rss: 41Mb L: 1/304 MS: 1 EraseBytes-
+#262144	pulse  cov: 193 ft: 555 corp: 11/1418b lim: 2880 exec/s: 131072 rss: 151Mb
+#524288	pulse  cov: 193 ft: 555 corp: 11/1418b lim: 4096 exec/s: 131072 rss: 263Mb
+#1048576	pulse  cov: 193 ft: 555 corp: 11/1418b lim: 4096 exec/s: 131072 rss: 437Mb
+#2097152	pulse  cov: 193 ft: 555 corp: 11/1418b lim: 4096 exec/s: 149796 rss: 440Mb
+#4194304	pulse  cov: 193 ft: 555 corp: 11/1418b lim: 4096 exec/s: 149796 rss: 440Mb
+#8388608	pulse  cov: 193 ft: 555 corp: 11/1418b lim: 4096 exec/s: 144631 rss: 441Mb
+#16777216	pulse  cov: 193 ft: 555 corp: 11/1418b lim: 4096 exec/s: 158275 rss: 442Mb
+#33554432	pulse  cov: 193 ft: 555 corp: 11/1418b lim: 4096 exec/s: 166111 rss: 443Mb
+#67108864	pulse  cov: 193 ft: 555 corp: 11/1418b lim: 4096 exec/s: 156430 rss: 445Mb
+#134217728	pulse  cov: 193 ft: 555 corp: 11/1418b lim: 4096 exec/s: 154273 rss: 446Mb
+#268435456	pulse  cov: 193 ft: 555 corp: 11/1418b lim: 4096 exec/s: 145730 rss: 447Mb
+#533571903	DONE   cov: 193 ft: 555 corp: 11/1418b lim: 4096 exec/s: 144169 rss: 449Mb
+Done 533571903 runs in 3701 second(s)

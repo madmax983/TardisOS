@@ -5,11 +5,14 @@ pulled plug, with commits that write only the cells that changed. The design is 
 [`docs/milestone-1.md`](../../docs/milestone-1.md), the decisions in
 [ADR 0002](../../docs/adr/0002-milestone-1-decisions.md).
 
-Build steps 2 to 4 of the design's build order are done: the abstract model with lemmas
-1 to 8, the host tests and fuzz targets, and the executable commit and recovery over
-`tardis-slot` and `BlockDevice`, verified against the model, with lemma 9
-(`bytes_refine_epochs`) tying the bytes on the device to the machine. The kernel does not
-use the crate yet (build steps 6 and 7).
+The crate is complete for Milestone 1: the abstract model with lemmas 1 to 8, the host
+tests and fuzz targets, and the executable commit and recovery over `tardis-slot` and
+`BlockDevice`, verified against the model, with lemma 9 (`bytes_refine_epochs`) tying the
+bytes on the device to the machine. The kernel commits through `commit_epoch` and
+recovers through `recover_epoch`; the harness's model machine uses the same two
+functions. Evidence for the definition of done: an hour of each fuzz target without a
+finding ([`docs/evidence/milestone-1-fuzz-one-hour.md`](../../docs/evidence/milestone-1-fuzz-one-hour.md)),
+coverage and the benchmark ([`docs/evidence/milestone-1-coverage.md`](../../docs/evidence/milestone-1-coverage.md)).
 
 ## API
 

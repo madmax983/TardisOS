@@ -2,8 +2,11 @@
 
 Read `README.md` first (overview, crate map, commands), then the design in
 `docs/milestone-0.md` and the decisions in `docs/adr/0001-milestone-0-decisions.md`.
-Milestone 1 is designed in `docs/milestone-1.md`, decided in
-`docs/adr/0002-milestone-1-decisions.md`, and under way in `crates/tardis-epoch`.
+Milestone 1 (the last K epochs, delta commits, boots into the past) is designed in
+`docs/milestone-1.md`, decided in `docs/adr/0002-milestone-1-decisions.md`, verified in
+`crates/tardis-epoch` and used by the kernel. Evidence for both milestones is in
+`docs/evidence/` (Milestone 1 files start with `milestone-1-`) and `docs/demo/`
+(Milestone 1 in `docs/demo/milestone-1/`); do not overwrite the Milestone 0 files.
 Each crate has its own `CLAUDE.md` with the rules and the things that bite there:
 `crates/tardis-slot/CLAUDE.md`, `crates/tardis-epoch/CLAUDE.md`,
 `crates/tardis-kernel/CLAUDE.md`, `crates/tardis-harness/CLAUDE.md`.
@@ -68,6 +71,7 @@ cargo test -p tardis-epoch
 cargo build -p tardis-epoch --target x86_64-unknown-none                   # stays no_std
 cargo test -p tardis-harness --lib --test model                            # no QEMU needed
 scripts/build-kernel.sh && cargo test -p tardis-harness --test qemu        # the kernel under QEMU
+scripts/record-history-demo.sh                                             # the Milestone 1 demo
 ```
 
 - Never pass `--workspace` to a host command: the kernel binary does not build for the

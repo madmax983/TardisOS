@@ -56,18 +56,46 @@ the map from RED table rows to tests.
 - A screendump can catch the kernel between the two rows of a screen update or in the
   middle of a glyph. `Picture::status` or `check_status` refuses such a picture; take
   another one, as `display::the_screen_follows_the_counter_across_a_kill` and the demo
-  recorder do. The screen changes only at the boot report and after a `COMMIT`.
+  recorder do. The screen changes only at the boot report and after a `COMMIT`. The
+  boot's first screen is drawn after the `RETAIN` lines, so a picture taken at the
+  boot report can catch a screen not drawn yet; take it at the first `TICK`.
+- The two demo recorders (`examples/record_demo.rs`, `examples/record_history_demo.rs`)
+  share `examples/recorder/mod.rs` as a module. Do not rename it to
+  `examples/recorder.rs` or give the directory a `main.rs`: Cargo would build it as an
+  example of its own. `cargo clippy --all-targets` lints all three.
 - `src/screen.rs` compiles the kernel's `font.rs` by path and repeats the layout
   constants of the kernel's `framebuffer.rs`. Change the layout in both.
 - QEMU option lists split at commas; a comma in a path is doubled (`escape_commas`).
 - Changing `random_plan` changes which schedule a seed names. A log written before the
   change then records other schedules under the same seeds; start a new log.
 - `blkdebug` counts the flushes that reach the image with its state, which starts at 1.
-  QEMU answers a flush itself when nothing was written since the last one, so the flush
-  a commit asks for before its first write is not counted on a healthy device: flush 1
-  of a boot is the one after the first commit's payload, flush 2 its final flush. (When
-  Limine still wrote sector 0, the flush QEMU made for that write was flush 1 and the
-  final flush was 3.) The model machine counts the same way.
+  QEMU answers a flush itself when nothing was written since the last one, so the
+  flushes a commit asks for before its block writes and before its root's payload are
+  not counted on a healthy device: flush 1 of a boot is the one after the first
+  commit's arena blocks, flush 2 the one after its root's payload, flush 3 its final
+  flush. (In Milestone 0 there were no blocks: 1 was after the payload, 2 the final
+  flush.) The model machine counts the same way: it commits through `commit_epoch`.
+- The model machine commits and recovers through `tardis-epoch` with K =
+  `DEFAULT_RETENTION` and nine cells. Its delta is two or three blocks, the kernel's
+  three of 37; scenarios compare cells by hash and never by count.
+- A boot killed while it printed its `RETAIN` lines has listed only the oldest epochs.
+  The checkers judge the newest epoch, the window and "the resumed epoch is listed"
+  only for a boot that printed a `TICK`, `COMMIT` or `HALT` after its report
+  (`BootTranscript::listed_all`).
+- The kernel commits about every ten `TICK`s and the model every twenty: a scenario
+  that counts epochs must not assume the two age out the same epochs. Take epoch
+  numbers from the image (`root_entries`) or the transcript.
+- `TARDIS_K` tells the scenarios the retention the ISO was built with (default 8).
+- `KillSchedule::past` is drawn after the plans, so adding it did not change which
+  plans a seed names; a log written before it records schedules without boots into the
+  past.
+- `KillLanding::InBlockWrites` compares with the image before the boot: changed arena
+  blocks the root after the boot does not refer to. When a boot committed so often that
+  one of its own epochs aged out, its blocks cannot be told apart and the kill reads as
+  `BetweenCommits`.
+- The image geometry is two slots of `slot-sectors.txt` and an arena of
+  `arena-sectors.txt`; `DiskImage::open` takes the slot size from the file and the
+  arena from the file length. `DiskImage::digests` covers the slots only.
 - A `SIGKILL` of QEMU cannot lose a completed write (the host page cache survives), so
   these tests cannot detect a missing flush and rarely produce a torn sector. Those
   faults belong to the simulated device in `crates/tardis-slot/tests/slot`.

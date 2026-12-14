@@ -29,6 +29,10 @@ pub const DEFAULT_QEMU: &str = "qemu-system-x86_64";
 /// The `fw_cfg` file through which a test asks the kernel to stop after an epoch.
 pub const HALT_AFTER_EPOCH_FW_CFG: &str = "opt/tardis/halt_after_epoch";
 
+/// The `fw_cfg` file through which a test asks the kernel to resume a retained epoch
+/// other than the newest.
+pub const RESUME_EPOCH_FW_CFG: &str = "opt/tardis/resume_epoch";
+
 /// Where `scripts/build-kernel.sh` puts the ISO, relative to the Cargo target directory.
 const ISO_IN_TARGET: &str = "tardis/tardis.iso";
 
@@ -214,6 +218,7 @@ pub struct QemuConfig {
     iso: PathBuf,
     disk: PathBuf,
     halt_after_epoch: Option<Epoch>,
+    resume_epoch: Option<Epoch>,
     qmp_socket: Option<PathBuf>,
     disk_fault: Option<DiskFault>,
     write_log: Option<PathBuf>,
@@ -230,6 +235,7 @@ impl QemuConfig {
             iso: iso.into(),
             disk: disk.into(),
             halt_after_epoch: None,
+            resume_epoch: None,
             qmp_socket: None,
             disk_fault: None,
             write_log: None,
@@ -280,6 +286,15 @@ impl QemuConfig {
     #[must_use]
     pub const fn halt_after_epoch(mut self, epoch: Option<Epoch>) -> Self {
         self.halt_after_epoch = epoch;
+        self
+    }
+
+    /// Asks the kernel to resume the retained epoch `epoch` in place of the newest one.
+    /// When the device does not retain it, the kernel prints `NO SUCH EPOCH`, lists the
+    /// retained epochs and halts. `None` resumes the newest.
+    #[must_use]
+    pub const fn resume_epoch(mut self, epoch: Option<Epoch>) -> Self {
+        self.resume_epoch = epoch;
         self
     }
 
@@ -389,6 +404,12 @@ impl QemuConfig {
             args.extend([
                 "-fw_cfg".into(),
                 format!("name={HALT_AFTER_EPOCH_FW_CFG},string={epoch}").into(),
+            ]);
+        }
+        if let Some(epoch) = self.resume_epoch {
+            args.extend([
+                "-fw_cfg".into(),
+                format!("name={RESUME_EPOCH_FW_CFG},string={epoch}").into(),
             ]);
         }
         if let Some(socket) = &self.qmp_socket {
@@ -567,10 +588,12 @@ mod tests {
     fn the_halt_knob_and_the_qmp_socket_are_optional() {
         let config = config()
             .halt_after_epoch(Some(Epoch(4)))
+            .resume_epoch(Some(Epoch(2)))
             .qmp_socket(Some("/tmp/q.sock".into()));
         let line = joined(&config);
         assert!(line.ends_with(
             " -fw_cfg name=opt/tardis/halt_after_epoch,string=4 \
+             -fw_cfg name=opt/tardis/resume_epoch,string=2 \
              -qmp unix:/tmp/q.sock,server=on,wait=off"
         ));
         let args = config.args();

@@ -1,0 +1,202 @@
+# TardisOS kernel 0.1.0 N=10000000 K=8 slot_sectors=256 arena_sectors=2664
+# FRAMEBUFFER 1280x800 32 bpp
+# LAPIC mapped at 0xffffffffc0000000, timer one-shot, divide by 1
+# FWCFG opt/tardis/halt_after_epoch not set
+# FWCFG opt/tardis/resume_epoch not set
+# DISK virtio-blk at 00:03.0 io=0xc000 features=0x79006e54 capacity=3176 slot_sectors=256 arena_sectors=2664
+NO VALID CHECKPOINT
+# DISK BLANK: all 3176 sectors are zero; nothing was ever committed
+# TASK starts at epoch 0, counter 0; a checkpoint every 10000000 steps, the next is epoch 1
+TICK 1
+TICK 2
+TICK 3
+TICK 4
+TICK 5
+TICK 6
+TICK 7
+TICK 8
+TICK 9
+COMMIT 1 9
+# DELTA epoch 1 parent 0: 37 of 37 cells written
+TICK 10
+TICK 11
+TICK 12
+TICK 13
+TICK 14
+TICK 15
+TICK 16
+TICK 17
+TICK 18
+TICK 19
+COMMIT 2 19
+# DELTA epoch 2 parent 1: 3 of 37 cells written
+TICK 20
+TICK 21
+TICK 22
+TICK 23
+TICK 24
+TICK 25
+TICK 26
+TICK 27
+TICK 28
+COMMIT 3 28
+# DELTA epoch 3 parent 2: 3 of 37 cells written
+TICK 29
+TICK 30
+TICK 31
+TICK 32
+TICK 33
+TICK 34
+TICK 35
+TICK 36
+TICK 37
+TICK 38
+COMMIT 4 38
+# DELTA epoch 4 parent 3: 3 of 37 cells written
+TICK 39
+TICK 40
+TICK 41
+TICK 42
+TICK 43
+TICK 44
+TICK 45
+TICK 46
+TICK 47
+COMMIT 5 47
+# DELTA epoch 5 parent 4: 3 of 37 cells written
+TICK 48
+TICK 49
+TICK 50
+TICK 51
+TICK 52
+TICK 53
+TICK 54
+TICK 55
+TICK 56
+TICK 57
+COMMIT 6 57
+# DELTA epoch 6 parent 5: 3 of 37 cells written
+TICK 58
+TICK 59
+TICK 60
+TICK 61
+TICK 62
+TICK 63
+TICK 64
+TICK 65
+TICK 66
+COMMIT 7 66
+# DELTA epoch 7 parent 6: 3 of 37 cells written
+TICK 67
+TICK 68
+TICK 69
+TICK 70
+TICK 71
+TICK 72
+TICK 73
+TICK 74
+TICK 75
+TICK 76
+COMMIT 8 76
+# DELTA epoch 8 parent 7: 3 of 37 cells written
+TICK 77
+TICK 78
+TICK 79
+TICK 80
+TICK 81
+TICK 82
+TICK 83
+TICK 84
+TICK 85
+COMMIT 9 85
+# DELTA epoch 9 parent 8: 3 of 37 cells written
+TICK 86
+TICK 87
+TICK 88
+TICK 89
+TICK 90
+TICK 91
+TICK 92
+TICK 93
+TICK 94
+TICK 95
+COMMIT 10 95
+# DELTA epoch 10 parent 9: 3 of 37 cells written
+TICK 96
+TICK 97
+TICK 98
+TICK 99
+TICK 100
+TICK 101
+TICK 102
+TICK 103
+TICK 104
+COMMIT 11 104
+# DELTA epoch 11 parent 10: 3 of 37 cells written
+TICK 105
+TICK 106
+TICK 107
+TICK 108
+TICK 109
+TICK 110
+TICK 111
+TICK 112
+TICK 113
+TICK 114
+COMMIT 12 114
+# DELTA epoch 12 parent 11: 3 of 37 cells written
+TICK 115
+TICK 116
+TICK 117
+TICK 118
+TICK 119
+TICK 120
+TICK 121
+TICK 122
+TICK 123
+COMMIT 13 123
+# DELTA epoch 13 parent 12: 3 of 37 cells written
+TICK 124
+TICK 125
+TICK 126
+TICK 127
+TICK 128
+TICK 129
+TICK 130
+TICK 131
+TICK 132
+TICK 133
+COMMIT 14 133
+# DELTA epoch 14 parent 13: 3 of 37 cells written
+TICK 134
+TICK 135
+TICK 136
+TICK 137
+TICK 138
+TICK 139
+TICK 140
+TICK 141
+TICK 142
+COMMIT 15 142
+# DELTA epoch 15 parent 14: 3 of 37 cells written
+TICK 143
+TICK 144
+TICK 145
+TICK 146
+TICK 147
+TICK 148
+TICK 149
+TICK 150
+TICK 151
+TICK 152
+COMMIT 16 152
+# DELTA epoch 16 parent 15: 3 of 37 cells written
+TICK 153
+TICK 154
+TICK 155
+TICK 156
+TICK 157
+TICK 158
+TICK 159
+TICK 160
+TICK 161

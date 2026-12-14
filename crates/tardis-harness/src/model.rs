@@ -1,18 +1,29 @@
 //! The model machine: a host program that stands in for QEMU and the kernel.
 //!
 //! It takes the command line the harness gives QEMU, finds the disk image and the
-//! `halt_after_epoch` knob in it, and then behaves as the serial contract says a kernel
-//! must: it recovers with `recover_exec`, reports, counts with `TICK` lines, commits
-//! with `commit_exec` and acknowledges with `COMMIT`. Its "machine steps" are ticks.
+//! `halt_after_epoch` and `resume_epoch` knobs in it, and then behaves as the serial
+//! contract says a kernel of Milestone 1 must. It recovers with
+//! `tardis_epoch::recover_epoch` (the named epoch, or the newest), reports, lists the
+//! retained epochs with `RETAIN` lines, counts with `TICK` lines, commits a delta with
+//! `tardis_epoch::commit_epoch` and acknowledges with `COMMIT`. Its "machine steps" are
+//! ticks.
+//!
+//! Its store has [`MODEL_CELLS`] cells of one block each: a state page with the counter
+//! in its first eight bytes, and table pages of 512 lines of eight bytes. Tick `c`
+//! writes `c` into line `(c - 1) % 4096` of the tables, so a commit after a few ticks
+//! changes the state page and one or two table pages, and its delta writes two or three
+//! blocks. It retains [`DEFAULT_RETENTION`] epochs, as the kernel does by default.
 //!
 //! It exists so that the harness and the QEMU test scenarios can be tested without QEMU
-//! and before a kernel exists (`tests/model`). It is not a simulation of the kernel:
-//! nothing here says anything about the kernel's correctness.
+//! (`tests/model`). It is not a simulation of the kernel: nothing here says anything
+//! about the kernel's correctness.
 //!
 //! A [`DiskFault`] in the command line (a `blkdebug:` drive) makes flushes of the model's
 //! device fail as QEMU would make them fail. A commit that fails is reported with a
 //! `# COMMIT FAILED` line and not acknowledged; the next commit asks for the epoch after
-//! the one the device holds by then.
+//! the one the device holds by then. As on QEMU, a flush with nothing to flush does not
+//! reach the image, so the flushes of a healthy commit are numbered as the kernel's
+//! are: 1 after the blocks, 2 after the root's payload, 3 the final flush.
 //!
 //! A write log in the command line (a `blklogwrites` drive) makes the model record every
 //! write and flush of its device in the file QEMU would write.
@@ -25,15 +36,19 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
-use tardis_slot::codec::SECTOR_SIZE;
-use tardis_slot::{
-    commit_exec, recover_exec, BlockDevice, CellId, CheckpointImage, DevError, Epoch, Geometry, Lba,
+use anyhow::{bail, ensure, Context, Result};
+use tardis_epoch::arena::read_block;
+use tardis_epoch::{
+    commit_epoch, read_root, recover_epoch, Damage, EntryImage, EpochError, Layout, Recovery,
+    Retention, RootImage, Snapshot, BLOCK_BYTES, BLOCK_SECTORS,
 };
+use tardis_slot::axioms::hash_exec;
+use tardis_slot::codec::SECTOR_SIZE;
+use tardis_slot::{BlockDevice, CellId, DevError, Epoch, Geometry, Lba};
 
-use crate::check::{COMMIT_FAILED, PANIC};
+use crate::check::{COMMIT_FAILED, DEFAULT_RETENTION, PANIC};
 use crate::image::{DiskImage, FileDevice};
-use crate::qemu::{parse_disk_file, DiskFault, HALT_AFTER_EPOCH_FW_CFG};
+use crate::qemu::{parse_disk_file, DiskFault, HALT_AFTER_EPOCH_FW_CFG, RESUME_EPOCH_FW_CFG};
 use crate::serial::{Counter, SerialEvent};
 use crate::writelog::WriteLogWriter;
 
@@ -47,39 +62,40 @@ pub const MODEL_TICK_MICROS_ENV: &str = "TARDIS_MODEL_TICK_MICROS";
 /// commit. Default 0. With a pause, a commit lasts long enough for a kill to land in it.
 pub const MODEL_WRITE_MICROS_ENV: &str = "TARDIS_MODEL_WRITE_MICROS";
 
-/// Environment variable: the name of a [`ModelFault`].
-///
-/// One of `forget-checkpoint`, `early-ack`, `ack-failed-commit`, `retry-same-epoch`,
-/// `die-on-resume`, `unexplained-fresh-start`, `halt-at-exact-epoch` and
-/// `boot-writes-sector-0`.
+/// Environment variable: the name of a [`ModelFault`], as [`ModelFault::name`] gives it.
 pub const MODEL_FAULT_ENV: &str = "TARDIS_MODEL_FAULT";
 
 /// The exit code after `HALT`, as the `isa-debug-exit` device produces for the value
 /// `0x10`: `(0x10 << 1) | 1`.
 pub const HALT_EXIT_CODE: u8 = 33;
 
+/// The number of cells of the model's store: the state page and eight table pages.
+pub const MODEL_CELLS: u64 = 9;
+
+/// The cell that holds the counter.
+const STATE_CELL: CellId = CellId(0);
+
+/// Lines of eight bytes in one table page.
+const LINES_PER_PAGE: u64 = (BLOCK_BYTES / 8) as u64;
+
 /// How long a model with [`ModelFault::EarlyAck`] waits between printing `COMMIT` and
 /// committing.
 const EARLY_ACK_GAP: Duration = Duration::from_millis(300);
 
-/// Bytes in the second cell of the model's store, which stands for a page of the task.
-const PAGE_BYTES: usize = 4096;
-
 /// A way for the model to break the serial contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelFault {
-    /// At boot, ignore a valid checkpoint: print `NO VALID CHECKPOINT` and count from 0.
+    /// At boot, ignore a valid root: print `NO VALID CHECKPOINT` and count from 0.
     ForgetCheckpoint,
     /// Print `COMMIT` before the commit is made, and commit a moment later.
     EarlyAck,
     /// Print `COMMIT` for a commit although the device failed it.
     AckFailedCommit,
-    /// After a failed commit, ask for the same epoch again without looking at the
-    /// device. When the failed commit left its checkpoint there, every later commit is
-    /// refused.
+    /// After a failed commit, ask for the same epoch again. When the failed commit left
+    /// its root on the device, every later commit is refused.
     RetrySameEpoch,
-    /// At boot, when the device holds a checkpoint: print a `# PANIC` line and leave
-    /// with an error, without a boot report.
+    /// At boot, when the device holds a root: print a `# PANIC` line and leave with an
+    /// error, without a boot report.
     DieOnResume,
     /// After `NO VALID CHECKPOINT`, say neither `blank` nor `damaged`.
     UnexplainedFreshStart,
@@ -91,10 +107,92 @@ pub enum ModelFault {
     /// does not change; slot A's header sector was still written outside a commit.
     BootWritesSectorZero,
     /// On a device that failed nothing, at every commit whose epoch would be even:
-    /// print a `# COMMIT FAILED` line for that epoch, then commit and acknowledge the
-    /// epoch two after it. No acknowledged checkpoint is lost; the machine claims
-    /// failures that did not happen and its epochs jump further than a failure allows.
+    /// print a `# COMMIT FAILED` line for that epoch, then commit three times and
+    /// acknowledge only the third, two epochs further. No acknowledged epoch is lost;
+    /// the machine claims failures that did not happen and its epochs jump further
+    /// than a failure allows.
     SpuriousCommitFailure,
+    /// Print the counter of every retained epoch one higher than its state page holds.
+    RetainWrongCounter,
+    /// Print the parent of every retained epoch as the epoch before it, as a kernel
+    /// that does not record the parent would guess it. Wrong only after a boot into
+    /// the past.
+    RetainWrongParent,
+    /// Print a `RETAIN` line for the newest retained epoch only.
+    RetainOnlyNewest,
+    /// Retain one epoch more than K.
+    KeepOneMore,
+    /// Ignore the `resume_epoch` knob: always resume the newest epoch.
+    IgnoreResumeKnob,
+    /// When the named epoch is not retained, resume the newest instead of refusing.
+    FallBackToNewest,
+    /// Report the named epoch, but resume the store of the newest one.
+    ResumeNewestStore,
+    /// Commit every cell, not only those that changed.
+    RewriteEveryCell,
+    /// Before each commit after the first, write the changed cells into the blocks
+    /// their parent's values occupy, as a store that updates in place would. The
+    /// commit itself is made correctly, but the parent epoch no longer reads back.
+    WriteInPlace,
+    /// Print no `# DAMAGED BLOCK` line: damage the boot steps around goes unreported.
+    SilentDamage,
+    /// After `NO VALID CHECKPOINT` over a root none of whose epochs reads back whole,
+    /// print no `RETAIN` line, as a kernel that drops the root of a fresh start before
+    /// listing it does. The first commit is still one past the newest epoch.
+    NoRetainAfterDamage,
+}
+
+impl ModelFault {
+    /// Every fault.
+    pub const ALL: [Self; 20] = [
+        Self::ForgetCheckpoint,
+        Self::EarlyAck,
+        Self::AckFailedCommit,
+        Self::RetrySameEpoch,
+        Self::DieOnResume,
+        Self::UnexplainedFreshStart,
+        Self::HaltAtExactEpoch,
+        Self::BootWritesSectorZero,
+        Self::SpuriousCommitFailure,
+        Self::RetainWrongCounter,
+        Self::RetainWrongParent,
+        Self::RetainOnlyNewest,
+        Self::KeepOneMore,
+        Self::IgnoreResumeKnob,
+        Self::FallBackToNewest,
+        Self::ResumeNewestStore,
+        Self::RewriteEveryCell,
+        Self::WriteInPlace,
+        Self::SilentDamage,
+        Self::NoRetainAfterDamage,
+    ];
+
+    /// The name of the fault in [`MODEL_FAULT_ENV`].
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ForgetCheckpoint => "forget-checkpoint",
+            Self::EarlyAck => "early-ack",
+            Self::AckFailedCommit => "ack-failed-commit",
+            Self::RetrySameEpoch => "retry-same-epoch",
+            Self::DieOnResume => "die-on-resume",
+            Self::UnexplainedFreshStart => "unexplained-fresh-start",
+            Self::HaltAtExactEpoch => "halt-at-exact-epoch",
+            Self::BootWritesSectorZero => "boot-writes-sector-0",
+            Self::SpuriousCommitFailure => "spurious-commit-failure",
+            Self::RetainWrongCounter => "retain-wrong-counter",
+            Self::RetainWrongParent => "retain-wrong-parent",
+            Self::RetainOnlyNewest => "retain-only-newest",
+            Self::KeepOneMore => "keep-one-more",
+            Self::IgnoreResumeKnob => "ignore-resume-knob",
+            Self::FallBackToNewest => "fall-back-to-newest",
+            Self::ResumeNewestStore => "resume-newest-store",
+            Self::RewriteEveryCell => "rewrite-every-cell",
+            Self::WriteInPlace => "write-in-place",
+            Self::SilentDamage => "silent-damage",
+            Self::NoRetainAfterDamage => "no-retain-after-damage",
+        }
+    }
 }
 
 /// How the model is run.
@@ -104,6 +202,8 @@ pub struct ModelConfig {
     pub disk: PathBuf,
     /// Stop after the first acknowledged commit whose epoch is this one or later.
     pub halt_after_epoch: Option<Epoch>,
+    /// Resume this epoch rather than the newest.
+    pub resume_epoch: Option<Epoch>,
     /// Ticks between two commits, counted from boot.
     pub interval: NonZeroU64,
     /// The pause after each tick.
@@ -195,15 +295,19 @@ impl ModelConfig {
                 let (disk, disk_fault) = parse_disk_file(&file)?;
                 (disk, disk_fault, None)
             };
-        let halt_after_epoch = values_of("-fw_cfg")
-            .find(|item| option_value(item, "name").as_deref() == Some(HALT_AFTER_EPOCH_FW_CFG))
-            .map(|item| {
-                option_value(item, "string")
-                    .and_then(|text| text.parse().ok())
-                    .map(Epoch)
-                    .with_context(|| format!("bad halt_after_epoch item {item:?}"))
-            })
-            .transpose()?;
+        let knob = |name: &str| {
+            values_of("-fw_cfg")
+                .find(|item| option_value(item, "name").as_deref() == Some(name))
+                .map(|item| {
+                    option_value(item, "string")
+                        .and_then(|text| text.parse().ok())
+                        .map(Epoch)
+                        .with_context(|| format!("bad {name} item {item:?}"))
+                })
+                .transpose()
+        };
+        let halt_after_epoch = knob(HALT_AFTER_EPOCH_FW_CFG)?;
+        let resume_epoch = knob(RESUME_EPOCH_FW_CFG)?;
 
         let number = |name: &str, default: u64| {
             env(name).map_or(Ok(default), |text| {
@@ -217,20 +321,17 @@ impl ModelConfig {
         let write_pause = Duration::from_micros(number(MODEL_WRITE_MICROS_ENV, 0)?);
         let fault = match env(MODEL_FAULT_ENV).as_deref() {
             None | Some("") => None,
-            Some("forget-checkpoint") => Some(ModelFault::ForgetCheckpoint),
-            Some("early-ack") => Some(ModelFault::EarlyAck),
-            Some("ack-failed-commit") => Some(ModelFault::AckFailedCommit),
-            Some("retry-same-epoch") => Some(ModelFault::RetrySameEpoch),
-            Some("die-on-resume") => Some(ModelFault::DieOnResume),
-            Some("unexplained-fresh-start") => Some(ModelFault::UnexplainedFreshStart),
-            Some("halt-at-exact-epoch") => Some(ModelFault::HaltAtExactEpoch),
-            Some("boot-writes-sector-0") => Some(ModelFault::BootWritesSectorZero),
-            Some("spurious-commit-failure") => Some(ModelFault::SpuriousCommitFailure),
-            Some(other) => bail!("{MODEL_FAULT_ENV}={other:?} names no fault"),
+            Some(name) => Some(
+                ModelFault::ALL
+                    .into_iter()
+                    .find(|fault| fault.name() == name)
+                    .with_context(|| format!("{MODEL_FAULT_ENV}={name:?} names no fault"))?,
+            ),
         };
         Ok(Self {
             disk,
             halt_after_epoch,
+            resume_epoch,
             interval,
             tick_pause,
             write_pause,
@@ -240,44 +341,96 @@ impl ModelConfig {
             max_ticks: None,
         })
     }
-}
 
-impl ModelConfig {
     /// Whether the model halts after acknowledging `acknowledged`: when its epoch is the
     /// halt knob's or later. The knob's epoch itself may have been skipped after a
     /// failed commit, which a model with [`ModelFault::HaltAtExactEpoch`] ignores.
     fn halt_is_due(&self, acknowledged: Epoch) -> bool {
         self.halt_after_epoch.is_some_and(|halt_after| {
-            if self.fault == Some(ModelFault::HaltAtExactEpoch) {
+            if self.has(ModelFault::HaltAtExactEpoch) {
                 acknowledged == halt_after
             } else {
                 acknowledged >= halt_after
             }
         })
     }
-}
 
-/// The checkpoint of the model at `counter`: the counter cell, and a page derived from
-/// the counter.
-fn checkpoint(epoch: Epoch, counter: Counter) -> CheckpointImage {
-    let bytes = counter.0.to_le_bytes();
-    let page = bytes.iter().copied().cycle().take(PAGE_BYTES).collect();
-    CheckpointImage {
-        epoch,
-        cells: vec![(CellId(0), bytes.to_vec()), (CellId(1), page)],
+    /// Whether the model exhibits `fault`.
+    fn has(&self, fault: ModelFault) -> bool {
+        self.fault == Some(fault)
     }
 }
 
-/// The counter in a recovered checkpoint of the model.
-fn counter_of(image: &CheckpointImage) -> Result<Counter> {
-    let cell = image
-        .cells
-        .iter()
-        .find(|(id, _)| *id == CellId(0))
-        .map(|(_, value)| value.as_slice())
-        .context("the checkpoint has no counter cell")?;
-    let bytes = <[u8; 8]>::try_from(cell).context("the counter cell is not 8 bytes")?;
-    Ok(Counter(u64::from_le_bytes(bytes)))
+/// The layout of the model's store on `geometry`, retaining `retention` epochs.
+///
+/// # Errors
+///
+/// When the device is too small for it.
+pub fn model_layout(geometry: Geometry, retention: u64) -> Result<Layout> {
+    let k = Retention::new(retention).context("a retention of 0 epochs")?;
+    let cells = (0..MODEL_CELLS).map(CellId).collect();
+    Layout::new(geometry, k, cells).map_err(|error| anyhow::anyhow!("the model's layout: {error}"))
+}
+
+/// The store of the model in RAM: one block per cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Store {
+    cells: Vec<Vec<u8>>,
+}
+
+impl Store {
+    /// The store of a task that has not run.
+    fn fresh() -> Self {
+        Self {
+            cells: (0..MODEL_CELLS).map(|_| vec![0; BLOCK_BYTES]).collect(),
+        }
+    }
+
+    /// The store a recovered snapshot holds.
+    fn restore(snapshot: &Snapshot) -> Result<Self> {
+        let cells: Vec<Vec<u8>> = snapshot
+            .cells()
+            .iter()
+            .map(|(_, value)| value.clone())
+            .collect();
+        ensure!(
+            cells.len() as u64 == MODEL_CELLS,
+            "epoch {} has {} cells, not the model's {MODEL_CELLS}",
+            snapshot.epoch(),
+            cells.len()
+        );
+        Ok(Self { cells })
+    }
+
+    /// The counter in the state page.
+    fn counter(&self) -> Counter {
+        counter_in(&self.cells[0]).unwrap_or(Counter(0))
+    }
+
+    /// One tick: the counter goes up, and its line of the tables receives it.
+    fn tick(&mut self) -> Counter {
+        let next = Counter(self.counter().0.wrapping_add(1));
+        self.cells[0][..8].copy_from_slice(&next.0.to_le_bytes());
+        let line = next.0.wrapping_sub(1) % (LINES_PER_PAGE * (MODEL_CELLS - 1));
+        let page = usize::try_from(1 + line / LINES_PER_PAGE).unwrap_or(1);
+        let at = usize::try_from((line % LINES_PER_PAGE) * 8).unwrap_or(0);
+        self.cells[page][at..at + 8].copy_from_slice(&next.0.to_le_bytes());
+        next
+    }
+
+    /// The cells to commit.
+    fn cells(&self) -> Vec<(CellId, Vec<u8>)> {
+        (0..MODEL_CELLS)
+            .map(CellId)
+            .zip(self.cells.iter().cloned())
+            .collect()
+    }
+}
+
+/// The counter in a state page: its first eight bytes.
+fn counter_in(page: &[u8]) -> Option<Counter> {
+    let bytes = <[u8; 8]>::try_from(page.get(..8)?).ok()?;
+    Some(Counter(u64::from_le_bytes(bytes)))
 }
 
 /// Prints one line and flushes it, so that a kill loses nothing that was printed.
@@ -286,6 +439,11 @@ fn print(serial: &mut impl Write, event: &SerialEvent) -> Result<()> {
         .write_all(format!("{event}\n").as_bytes())
         .and_then(|()| serial.flush())
         .context("writing the serial stream")
+}
+
+/// Prints a `# ` line.
+fn say(serial: &mut impl Write, text: String) -> Result<()> {
+    print(serial, &SerialEvent::Diagnostic(text))
 }
 
 /// The image file with the [`DiskFault`] of the boot: flushes fail as the fault says.
@@ -320,13 +478,25 @@ impl ModelDevice {
                 .map(WriteLogWriter::create)
                 .transpose()?,
         };
-        if config.fault == Some(ModelFault::BootWritesSectorZero) {
+        if config.has(ModelFault::BootWritesSectorZero) {
             let sector = device.read_sector(Lba(0)).context("probing sector 0")?;
             device
                 .write_sector(Lba(0), &sector)
                 .context("probing sector 0")?;
         }
         Ok(device)
+    }
+
+    /// Writes `value` over arena block `block`, outside any commit.
+    fn write_block(&mut self, block: u64, value: &[u8]) -> Result<()> {
+        let first = 2 * self.geometry().slot_sectors + block * BLOCK_SECTORS;
+        for (lba, sector) in (first..).zip(value.chunks(SECTOR_SIZE)) {
+            let mut data = [0; SECTOR_SIZE];
+            data[..sector.len()].copy_from_slice(sector);
+            self.write_sector(Lba(lba), &data)
+                .context("writing a block in place")?;
+        }
+        Ok(())
     }
 }
 
@@ -370,121 +540,432 @@ impl BlockDevice for ModelDevice {
     }
 }
 
+/// What the text of a `# DAMAGED BLOCK` line says happens to the epoch.
+#[derive(Clone, Copy)]
+enum Consequence {
+    /// A newer epoch recovery skipped.
+    Skipped,
+    /// The epoch cannot be resumed.
+    Unreadable,
+    /// Its state page is damaged, so it has no `RETAIN` line.
+    NotListed,
+}
+
+/// The text of a `# DAMAGED BLOCK` line, as the kernel prints it.
+fn damage_line(damage: Damage, consequence: Consequence) -> String {
+    let consequence = match consequence {
+        Consequence::Skipped => "skipped; an older whole epoch is resumed",
+        Consequence::Unreadable => "cannot be resumed",
+        Consequence::NotListed => "has no RETAIN line: its counter is unreadable",
+    };
+    format!(
+        "DAMAGED BLOCK {} of cell {:#x} in epoch {} fails its check; epoch {} {consequence}",
+        damage.block.0, damage.cell.0, damage.epoch, damage.epoch
+    )
+}
+
+/// The model during one boot.
+struct Model<'a, W: Write> {
+    config: &'a ModelConfig,
+    serial: &'a mut W,
+    device: ModelDevice,
+    layout: Layout,
+}
+
+/// Where the task starts after the boot report.
+struct Start {
+    /// The store the task runs on.
+    store: Store,
+    /// The store the next commit is a delta against.
+    base: Snapshot,
+    /// The newest epoch on the device.
+    newest: Epoch,
+}
+
+impl<W: Write> Model<'_, W> {
+    /// Prints a `# DAMAGED BLOCK` line, unless the model hides damage.
+    fn damaged(&mut self, damage: Damage, consequence: Consequence) -> Result<()> {
+        if self.config.has(ModelFault::SilentDamage) {
+            return Ok(());
+        }
+        say(self.serial, damage_line(damage, consequence))
+    }
+
+    /// The counter in the state page of a retained epoch, read from the arena and
+    /// checked; `Err` for a page that fails its check.
+    fn retained_counter(&mut self, entry: &EntryImage) -> Result<Result<Counter, Damage>> {
+        let (cell, reference) = entry
+            .cells
+            .iter()
+            .find(|(id, _)| *id == STATE_CELL)
+            .context("an entry without the state cell")?;
+        let value = read_block(&mut self.device, &self.layout, reference.block.0)
+            .map_err(|error| anyhow::anyhow!("reading a state page: {error}"))?;
+        let damage = Damage {
+            epoch: entry.epoch,
+            cell: *cell,
+            block: reference.block,
+        };
+        let whole = value.len() as u64 == reference.len && hash_exec(&value) == reference.hash;
+        Ok(counter_in(&value).filter(|_| whole).ok_or(damage))
+    }
+
+    /// Prints the `RETAIN` lines of `root`, oldest first.
+    fn list_retained(&mut self, root: &RootImage) -> Result<()> {
+        let entries = root.entries();
+        let shown = if self.config.has(ModelFault::RetainOnlyNewest) {
+            &entries[entries.len().saturating_sub(1)..]
+        } else {
+            entries
+        };
+        for entry in shown {
+            match self.retained_counter(entry)? {
+                Ok(counter) => {
+                    let counter = if self.config.has(ModelFault::RetainWrongCounter) {
+                        Counter(counter.0 + 1)
+                    } else {
+                        counter
+                    };
+                    let parent = if self.config.has(ModelFault::RetainWrongParent) {
+                        Epoch(entry.epoch.0.saturating_sub(1))
+                    } else {
+                        entry.parent
+                    };
+                    print(
+                        self.serial,
+                        &SerialEvent::Retain {
+                            epoch: entry.epoch,
+                            parent,
+                            counter,
+                        },
+                    )?;
+                }
+                Err(damage) => self.damaged(damage, Consequence::NotListed)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Prints `NO VALID CHECKPOINT` and the line that says why.
+    fn no_checkpoint(&mut self, blank: bool) -> Result<()> {
+        print(self.serial, &SerialEvent::NoValidCheckpoint)?;
+        let looked = if self.config.has(ModelFault::UnexplainedFreshStart) {
+            "uncommitted"
+        } else if blank {
+            "blank"
+        } else {
+            "damaged"
+        };
+        say(self.serial, format!("checkpoint device looked {looked}"))
+    }
+
+    /// Lists the retained epochs and halts without committing, as a boot that cannot
+    /// resume the epoch it named does.
+    fn refuse(&mut self, root: &RootImage) -> Result<ModelExit> {
+        self.list_retained(root)?;
+        let newest = root.newest();
+        print(self.serial, &SerialEvent::Halt(newest))?;
+        Ok(ModelExit::Halted(newest))
+    }
+
+    /// Recovers and prints the boot report and the `RETAIN` lines. `Err(exit)` is a
+    /// boot that refused and halted.
+    fn boot(&mut self, blank: bool) -> Result<std::result::Result<Start, ModelExit>> {
+        let fresh = |newest| Start {
+            store: Store::fresh(),
+            base: Snapshot::blank(),
+            newest,
+        };
+        let epoch_error = |error: EpochError| anyhow::anyhow!("recovering: {error}");
+        let wanted = self
+            .config
+            .resume_epoch
+            .filter(|_| !self.config.has(ModelFault::IgnoreResumeKnob));
+        let mut recovery =
+            recover_epoch(&mut self.device, &self.layout, wanted).map_err(epoch_error)?;
+        if recovery != Recovery::NoCheckpoint && self.config.has(ModelFault::DieOnResume) {
+            say(
+                self.serial,
+                format!("{PANIC} the model dies when it finds a checkpoint"),
+            )?;
+            bail!("the model dies when it finds a checkpoint");
+        }
+        if matches!(recovery, Recovery::NotRetained { .. })
+            && self.config.has(ModelFault::FallBackToNewest)
+        {
+            recovery = recover_epoch(&mut self.device, &self.layout, None).map_err(epoch_error)?;
+        }
+        match recovery {
+            Recovery::NoCheckpoint => {
+                self.no_checkpoint(blank)?;
+                Ok(Ok(fresh(Epoch(0))))
+            }
+            Recovery::Resumed { root, .. } if self.config.has(ModelFault::ForgetCheckpoint) => {
+                self.no_checkpoint(false)?;
+                Ok(Ok(fresh(root.newest())))
+            }
+            Recovery::Resumed {
+                root,
+                snapshot,
+                skipped,
+            } => {
+                for damage in skipped {
+                    self.damaged(damage, Consequence::Skipped)?;
+                }
+                let epoch = snapshot.epoch();
+                let snapshot = if self.config.has(ModelFault::ResumeNewestStore) {
+                    match recover_epoch(&mut self.device, &self.layout, None)
+                        .map_err(epoch_error)?
+                    {
+                        Recovery::Resumed { snapshot, .. } => snapshot,
+                        _ => snapshot,
+                    }
+                } else {
+                    snapshot
+                };
+                let store = Store::restore(&snapshot)?;
+                print(
+                    self.serial,
+                    &SerialEvent::Resume {
+                        epoch,
+                        counter: store.counter(),
+                    },
+                )?;
+                self.list_retained(&root)?;
+                Ok(Ok(Start {
+                    store,
+                    base: snapshot,
+                    newest: root.newest(),
+                }))
+            }
+            Recovery::NotRetained { root, wanted } => {
+                print(self.serial, &SerialEvent::NoSuchEpoch(wanted))?;
+                self.refuse(&root).map(Err)
+            }
+            Recovery::Damaged { root, damage } => {
+                print(self.serial, &SerialEvent::NoValidCheckpoint)?;
+                for found in damage {
+                    self.damaged(found, Consequence::Unreadable)?;
+                }
+                if let Some(epoch) = wanted {
+                    say(
+                        self.serial,
+                        format!(
+                            "DISK DAMAGED: epoch {epoch}, which the boot named, has a damaged \
+                             block; nothing is resumed and nothing is committed"
+                        ),
+                    )?;
+                    return self.refuse(&root).map(Err);
+                }
+                self.fresh_over_damage(&root)?;
+                Ok(Ok(fresh(root.newest())))
+            }
+        }
+    }
+
+    /// Says that no epoch of `root` reads back whole and lists them, before a fresh start
+    /// whose first commit is one past the newest.
+    fn fresh_over_damage(&mut self, root: &RootImage) -> Result<()> {
+        say(
+            self.serial,
+            format!(
+                "DISK DAMAGED: none of the {} retained epochs reads back whole; the task \
+                 starts from counter 0 and its first commit is epoch {}",
+                root.entries().len(),
+                root.newest().0 + 1
+            ),
+        )?;
+        if self.config.has(ModelFault::NoRetainAfterDamage) {
+            return Ok(());
+        }
+        self.list_retained(root)
+    }
+
+    /// Writes the cells of `store` that differ from `base` into the blocks the parent's
+    /// values occupy, as [`ModelFault::WriteInPlace`] does.
+    fn write_in_place(&mut self, base: &Snapshot, store: &Store) -> Result<()> {
+        let Some(root) = read_root(&mut self.device, &self.layout)
+            .map_err(|error| anyhow::anyhow!("reading the root: {error}"))?
+        else {
+            return Ok(());
+        };
+        let Some(entry) = root.entry(base.epoch()).cloned() else {
+            return Ok(());
+        };
+        for ((id, old), new) in base.cells().iter().zip(&store.cells) {
+            if old == new {
+                continue;
+            }
+            if let Some((_, reference)) = entry.cells.iter().find(|(cell, _)| cell == id) {
+                self.device.write_block(reference.block.0, new)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Runs the model until it halts or runs out of ticks. Serial output goes to `serial`.
 ///
 /// # Errors
 ///
 /// When the image cannot be used or the serial stream cannot be written, and for
 /// [`ModelFault::DieOnResume`].
+// One loop that mirrors the kernel's boot and its commits; splitting it would hide the
+// order of the lines.
+#[allow(clippy::too_many_lines)]
 pub fn run(config: &ModelConfig, serial: &mut impl Write) -> Result<ModelExit> {
     // Blank means that every sector is zero, as the kernel reads it.
-    let all_zero = DiskImage::open(&config.disk)?
+    let blank = DiskImage::open(&config.disk)?
         .read_bytes()?
         .iter()
         .all(|byte| *byte == 0);
-    let mut device = ModelDevice::open(config)?;
-    let recovered = recover_exec(&mut device).context("recovering")?;
-    if recovered.is_some() && config.fault == Some(ModelFault::DieOnResume) {
-        let text = format!("{PANIC} the model dies when it finds a checkpoint");
-        print(serial, &SerialEvent::Diagnostic(text))?;
-        bail!("the model dies when it finds a checkpoint");
-    }
-
-    let (mut epoch, mut counter) = match &recovered {
-        Some((_, image)) => (image.epoch, counter_of(image)?),
-        None => (Epoch(0), Counter(0)),
-    };
-    if recovered.is_some() && config.fault != Some(ModelFault::ForgetCheckpoint) {
-        print(serial, &SerialEvent::Resume { epoch, counter })?;
+    let device = ModelDevice::open(config)?;
+    let retention = if config.has(ModelFault::KeepOneMore) {
+        DEFAULT_RETENTION + 1
     } else {
-        counter = Counter(0);
-        print(serial, &SerialEvent::NoValidCheckpoint)?;
-        let looked = if config.fault == Some(ModelFault::UnexplainedFreshStart) {
-            "uncommitted"
-        } else if all_zero {
-            "blank"
-        } else {
-            "damaged"
-        };
-        let text = format!("checkpoint device looked {looked}");
-        print(serial, &SerialEvent::Diagnostic(text))?;
-    }
+        DEFAULT_RETENTION
+    };
+    let layout = model_layout(device.geometry(), retention)?;
+    let mut model = Model {
+        config,
+        serial,
+        device,
+        layout,
+    };
+    let Start {
+        mut store,
+        mut base,
+        mut newest,
+    } = match model.boot(blank)? {
+        Ok(start) => start,
+        Err(exit) => return Ok(exit),
+    };
 
     let mut ticks = 0;
     // Whether a commit failed since the last one that succeeded.
     let mut uncertain = false;
+    // The epoch the last failed commit asked for.
+    let mut failed_plan: Option<Epoch> = None;
     loop {
         if config.max_ticks.is_some_and(|max| ticks >= max) {
             return Ok(ModelExit::OutOfTicks);
         }
         // The line is complete before the counter is stored, so a recovered counter
         // was always reported by a TICK.
-        let next = Counter(counter.0 + 1);
-        print(serial, &SerialEvent::Tick(next))?;
-        counter = next;
+        let counter = Counter(store.counter().0 + 1);
+        print(model.serial, &SerialEvent::Tick(counter))?;
+        store.tick();
         ticks += 1;
         std::thread::sleep(config.tick_pause);
 
         if ticks % config.interval.get() != 0 {
             continue;
         }
-        // After a failed commit the device may hold the checkpoint that was not
-        // acknowledged; the next epoch is the one after what the device holds now.
-        let mut base = epoch;
-        if uncertain && config.fault != Some(ModelFault::RetrySameEpoch) {
-            match recover_exec(&mut device) {
-                Ok(found) => base = found.map_or(epoch, |(_, image)| image.epoch.max(epoch)),
+        // After a failed commit the device may hold the epoch that was not
+        // acknowledged; the next commit is for the epoch after what it holds now.
+        if uncertain {
+            match read_root(&mut model.device, &model.layout) {
+                Ok(found) => {
+                    let found = found.map_or(Epoch(0), |root| root.newest());
+                    if config.has(ModelFault::RetrySameEpoch)
+                        && failed_plan.is_some_and(|plan| found >= plan)
+                    {
+                        let plan = failed_plan.unwrap_or(found);
+                        let text = format!(
+                            "{COMMIT_FAILED} epoch {plan} counter {counter}: the device already \
+                             holds it"
+                        );
+                        say(model.serial, text)?;
+                        continue;
+                    }
+                    if found > newest {
+                        say(
+                            model.serial,
+                            format!(
+                                "DEVICE holds epoch {found}, which a failed commit wrote and did \
+                                 not acknowledge; the next commit is for the epoch after it"
+                            ),
+                        )?;
+                        newest = found;
+                    }
+                }
                 Err(error) => {
-                    let text = format!("{COMMIT_FAILED} counter {counter}: {error}");
-                    print(serial, &SerialEvent::Diagnostic(text))?;
+                    let text = format!(
+                        "{COMMIT_FAILED} counter {counter}: reading the device after a failed \
+                         commit: {error}"
+                    );
+                    say(model.serial, text)?;
                     continue;
                 }
             }
         }
-        let mut next = Epoch(base.0 + 1);
-        if config.fault == Some(ModelFault::SpuriousCommitFailure) && next.0.is_multiple_of(2) {
-            let text = format!("{COMMIT_FAILED} epoch {next} counter {counter}: nothing failed");
-            print(serial, &SerialEvent::Diagnostic(text))?;
-            next = Epoch(next.0 + 2);
+        let planned = Epoch(newest.0 + 1);
+        if config.has(ModelFault::RewriteEveryCell) {
+            base = Snapshot::blank();
         }
-        let acknowledgement = SerialEvent::Commit {
-            epoch: next,
-            counter,
-        };
-        let early = config.fault == Some(ModelFault::EarlyAck);
+        if config.has(ModelFault::WriteInPlace) {
+            model.write_in_place(&base, &store)?;
+        }
+        let spurious = config.has(ModelFault::SpuriousCommitFailure) && planned.0.is_multiple_of(2);
+        if spurious {
+            let text = format!("{COMMIT_FAILED} epoch {planned} counter {counter}: nothing failed");
+            say(model.serial, text)?;
+        }
+        let silent = if spurious { 2 } else { 0 };
+        let early = config.has(ModelFault::EarlyAck);
         if early {
-            print(serial, &acknowledgement)?;
+            print(
+                model.serial,
+                &SerialEvent::Commit {
+                    epoch: planned,
+                    counter,
+                },
+            )?;
             std::thread::sleep(EARLY_ACK_GAP);
         }
-        let committed = commit_exec(&mut device, &checkpoint(next, counter));
-        let acknowledged = committed.is_ok() || config.fault == Some(ModelFault::AckFailedCommit);
+        let mut committed =
+            commit_epoch(&mut model.device, &model.layout, &mut base, store.cells());
+        for _ in 0..silent {
+            if committed.is_err() {
+                break;
+            }
+            committed = commit_epoch(&mut model.device, &model.layout, &mut base, store.cells());
+        }
+        let acknowledged = committed.is_ok() || config.has(ModelFault::AckFailedCommit);
+        let epoch = committed.map_or(planned, |done| done.epoch);
         if acknowledged && !early {
-            print(serial, &acknowledgement)?;
+            print(model.serial, &SerialEvent::Commit { epoch, counter })?;
         }
         match committed {
-            Ok(()) => {
-                epoch = next;
+            Ok(done) => {
+                say(
+                    model.serial,
+                    format!(
+                        "DELTA epoch {} parent {}: {} of {MODEL_CELLS} cells written",
+                        done.epoch, done.parent, done.blocks_written
+                    ),
+                )?;
+                newest = done.epoch;
                 uncertain = false;
+                failed_plan = None;
             }
             Err(error) => {
-                let text = format!("{COMMIT_FAILED} epoch {next} counter {counter}: {error}");
-                print(serial, &SerialEvent::Diagnostic(text))?;
+                let text = format!("{COMMIT_FAILED} epoch {planned} counter {counter}: {error}");
+                say(model.serial, text)?;
                 uncertain = true;
+                failed_plan = Some(planned);
             }
         }
-        if !acknowledged {
-            continue;
-        }
-        if config.halt_is_due(next) {
-            print(serial, &SerialEvent::Halt(next))?;
-            return Ok(ModelExit::Halted(next));
+        if acknowledged && config.halt_is_due(epoch) {
+            print(model.serial, &SerialEvent::Halt(epoch))?;
+            return Ok(ModelExit::Halted(epoch));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use tardis_slot::SlotId;
+    use tardis_slot::{commit_exec, CheckpointImage, SlotId};
 
     use super::*;
     use crate::image::{Damage, Region, DEFAULT_GEOMETRY};
@@ -495,6 +976,7 @@ mod tests {
         ModelConfig {
             disk: disk.path().to_owned(),
             halt_after_epoch: None,
+            resume_epoch: None,
             interval: NonZeroU64::new(3).unwrap(),
             tick_pause: Duration::ZERO,
             write_pause: Duration::ZERO,
@@ -529,10 +1011,17 @@ mod tests {
     fn the_model_reads_the_command_line_of_the_harness() {
         let args = QemuConfig::new("/tmp/t,x.iso", "/tmp/my,disk.img")
             .halt_after_epoch(Some(Epoch(5)))
+            .resume_epoch(Some(Epoch(3)))
             .args();
         let config = ModelConfig::from_command_line(&args, |_| None).unwrap();
         assert_eq!(config.disk, PathBuf::from("/tmp/my,disk.img"));
         assert_eq!(config.halt_after_epoch, Some(Epoch(5)));
+        assert_eq!(config.resume_epoch, Some(Epoch(3)));
+        for fault in ModelFault::ALL {
+            let named = |name: &str| (name == MODEL_FAULT_ENV).then(|| fault.name().to_owned());
+            let config = ModelConfig::from_command_line(&args, named).unwrap();
+            assert_eq!(config.fault, Some(fault));
+        }
         assert_eq!(config.interval.get(), 20);
         assert_eq!(config.tick_pause, Duration::from_micros(200));
         assert_eq!((config.fault, config.max_ticks), (None, None));
@@ -550,7 +1039,7 @@ mod tests {
             )
         };
         let config = ModelConfig::from_command_line(&args, env).unwrap();
-        assert_eq!(config.halt_after_epoch, None);
+        assert_eq!((config.halt_after_epoch, config.resume_epoch), (None, None));
         assert_eq!(config.interval.get(), 7);
         assert_eq!(config.tick_pause, Duration::ZERO);
         assert_eq!(config.write_pause, Duration::from_micros(1500));
@@ -588,6 +1077,9 @@ mod tests {
             "name=opt/tardis/halt_after_epoch,string=soon",
         ]));
         assert!(ModelConfig::from_command_line(&bad_knob, |_| None).is_err());
+        let mut bad_resume = good.clone();
+        bad_resume.extend(os(&["-fw_cfg", "name=opt/tardis/resume_epoch,string=x"]));
+        assert!(ModelConfig::from_command_line(&bad_resume, |_| None).is_err());
         let mut other_item = good.clone();
         other_item.extend(os(&["-fw_cfg", "name=opt/other,string=1"]));
         let config = ModelConfig::from_command_line(&other_item, |_| None).unwrap();
@@ -634,16 +1126,25 @@ mod tests {
                 "TICK 2",
                 "TICK 3",
                 "COMMIT 1 3",
+                "# DELTA epoch 1 parent 0: 9 of 9 cells written",
                 "TICK 4",
                 "TICK 5",
                 "TICK 6",
                 "COMMIT 2 6",
+                "# DELTA epoch 2 parent 1: 2 of 9 cells written",
                 "HALT 2",
             ]
         );
         let (slot, image) = disk.recover().unwrap().unwrap();
         assert_eq!((slot, image.epoch), (SlotId::B, Epoch(2)));
-        assert_eq!(counter_of(&image).unwrap(), Counter(6));
+        let entries = disk.root_entries().unwrap().unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.epoch, entry.parent))
+                .collect::<Vec<_>>(),
+            [(Epoch(1), Epoch(0)), (Epoch(2), Epoch(1))]
+        );
     }
 
     #[test]
@@ -660,10 +1161,12 @@ mod tests {
             lines,
             [
                 "RESUME 1 3",
+                "RETAIN 1 0 3",
                 "TICK 4",
                 "TICK 5",
                 "TICK 6",
                 "COMMIT 2 6",
+                "# DELTA epoch 2 parent 1: 2 of 9 cells written",
                 "TICK 7"
             ]
         );
@@ -709,8 +1212,8 @@ mod tests {
         config.fault = Some(ModelFault::EarlyAck);
         config.halt_after_epoch = Some(Epoch(3));
         let (_, lines) = run_model(&config);
-        assert_eq!(lines[0], "RESUME 2 3");
-        assert_eq!(lines[lines.len() - 2], "COMMIT 3 6");
+        assert_eq!(&lines[..3], ["RESUME 2 3", "RETAIN 1 0 3", "RETAIN 2 0 3"]);
+        assert_eq!(lines[lines.len() - 3], "COMMIT 3 6");
 
         // Epoch 4 is reported as failed on a healthy device and epoch 6 is committed.
         config.fault = Some(ModelFault::SpuriousCommitFailure);
@@ -718,12 +1221,169 @@ mod tests {
         let (exit, lines) = run_model(&config);
         assert_eq!(exit, ModelExit::Halted(Epoch(6)));
         assert_eq!(
-            &lines[lines.len() - 3..],
+            &lines[lines.len() - 4..],
             [
                 "# COMMIT FAILED epoch 4 counter 9: nothing failed",
                 "COMMIT 6 9",
+                "# DELTA epoch 6 parent 5: 0 of 9 cells written",
                 "HALT 6"
             ]
+        );
+    }
+
+    /// Runs the model on `disk` with `fault` until it halts at `halt`, or only its boot
+    /// when there is no `halt`.
+    fn again(
+        disk: &DiskImage,
+        fault: Option<ModelFault>,
+        resume: Option<u64>,
+        halt: Option<u64>,
+    ) -> (ModelExit, Vec<String>) {
+        let mut config = config(disk);
+        config.fault = fault;
+        config.resume_epoch = resume.map(Epoch);
+        config.halt_after_epoch = halt.map(Epoch);
+        config.max_ticks = halt.is_none().then_some(0);
+        run_model(&config)
+    }
+
+    #[test]
+    fn the_model_goes_into_the_past_and_refuses_what_it_does_not_retain() {
+        let (_dir, disk) = blank();
+        // Epochs 1 to 10 at counters 3, 6, ..., 30: 3 to 10 are retained.
+        assert_eq!(
+            again(&disk, None, None, Some(10)).0,
+            ModelExit::Halted(Epoch(10))
+        );
+        let (exit, lines) = again(&disk, None, Some(4), Some(11));
+        assert_eq!(exit, ModelExit::Halted(Epoch(11)));
+        assert_eq!(&lines[..2], ["RESUME 4 12", "RETAIN 3 2 9"]);
+        assert!(lines.contains(&"# DELTA epoch 11 parent 4: 2 of 9 cells written".to_owned()));
+
+        // Aged out, and never committed: the retained epochs, and a halt.
+        for wanted in [2, 12] {
+            let (exit, lines) = again(&disk, None, Some(wanted), None);
+            assert_eq!(exit, ModelExit::Halted(Epoch(11)));
+            assert_eq!(lines[0], format!("NO SUCH EPOCH {wanted}"));
+            assert_eq!(lines[1], "RETAIN 4 3 12");
+            assert_eq!(lines.len(), 10);
+        }
+
+        // Faults of the boot report and the list.
+        let first = |fault, resume| again(&disk, Some(fault), resume, None).1[..2].to_vec();
+        assert_eq!(
+            first(ModelFault::IgnoreResumeKnob, Some(5)),
+            ["RESUME 11 15", "RETAIN 4 3 12"]
+        );
+        assert_eq!(
+            first(ModelFault::FallBackToNewest, Some(1)),
+            ["RESUME 11 15", "RETAIN 4 3 12"]
+        );
+        assert_eq!(
+            first(ModelFault::ResumeNewestStore, Some(5)),
+            ["RESUME 5 15", "RETAIN 4 3 12"]
+        );
+        assert_eq!(
+            first(ModelFault::RetainWrongCounter, None),
+            ["RESUME 11 15", "RETAIN 4 3 13"]
+        );
+        assert_eq!(
+            first(ModelFault::RetainOnlyNewest, None),
+            ["RESUME 11 15", "RETAIN 11 4 15"]
+        );
+        let parents = again(&disk, Some(ModelFault::RetainWrongParent), None, None).1;
+        assert!(parents.contains(&"RETAIN 11 10 15".to_owned()));
+    }
+
+    #[test]
+    fn the_model_reports_damaged_blocks_and_steps_around_them() {
+        let (_dir, disk) = blank();
+        again(&disk, None, None, Some(3));
+        let entries = disk.root_entries().unwrap().unwrap();
+        // A table block only epoch 3 refers to.
+        let only_newest = entries[2]
+            .cells
+            .iter()
+            .map(|(_, reference)| reference.block)
+            .find(|block| {
+                entries[..2]
+                    .iter()
+                    .all(|entry| entry.cells.iter().all(|(_, other)| other.block != *block))
+            })
+            .unwrap();
+        disk.corrupt_block(only_newest, Damage::Flip).unwrap();
+        let (_, lines) = again(&disk, None, None, None);
+        assert!(lines[0].starts_with("# DAMAGED BLOCK "), "{lines:?}");
+        assert!(lines[0].ends_with("epoch 3 skipped; an older whole epoch is resumed"));
+        assert_eq!(lines[1], "RESUME 2 6");
+        let (_, silent) = again(&disk, Some(ModelFault::SilentDamage), None, None);
+        assert_eq!(silent[0], "RESUME 2 6");
+
+        // Named, it is refused.
+        let (_dirb, named) = blank();
+        again(&named, None, None, Some(3));
+        named.corrupt_block(only_newest, Damage::Flip).unwrap();
+        let (exit, lines) = again(&named, None, Some(3), None);
+        assert_eq!(exit, ModelExit::Halted(Epoch(3)));
+        assert_eq!(lines[0], "NO VALID CHECKPOINT");
+        assert!(lines[2].starts_with("# DISK DAMAGED: epoch 3"), "{lines:?}");
+
+        // A state page every epoch shares does not exist, but the first epoch's table
+        // pages beyond the first are shared by all three: every epoch is damaged.
+        let shared = entries[0].cells[8].1.block;
+        assert!(entries.iter().all(|entry| entry.cells[8].1.block == shared));
+        named.corrupt_block(shared, Damage::Flip).unwrap();
+        let (exit, lines) = again(&named, None, None, Some(4));
+        assert_eq!(exit, ModelExit::Halted(Epoch(4)));
+        assert_eq!(lines[0], "NO VALID CHECKPOINT");
+        assert!(
+            lines[4].starts_with("# DISK DAMAGED: none of the 3"),
+            "{lines:?}"
+        );
+        assert_eq!(lines[5], "RETAIN 1 0 3");
+        assert!(lines.contains(&"COMMIT 4 3".to_owned()));
+
+        // A damaged state page: no RETAIN line for its epoch.
+        let state = entries[0].cells[0].1.block;
+        named.corrupt_block(state, Damage::Flip).unwrap();
+        let (_, lines) = again(&named, None, None, None);
+        assert!(lines
+            .iter()
+            .any(|line| line.ends_with("has no RETAIN line: its counter is unreadable")));
+    }
+
+    #[test]
+    fn the_store_faults_change_what_a_commit_writes() {
+        let (_dir, disk) = blank();
+        again(&disk, None, None, Some(1));
+        let (_, lines) = again(&disk, Some(ModelFault::RewriteEveryCell), None, Some(2));
+        assert!(lines.contains(&"# DELTA epoch 2 parent 0: 9 of 9 cells written".to_owned()));
+
+        let (_dirb, in_place) = blank();
+        again(&in_place, None, None, Some(1));
+        again(&in_place, Some(ModelFault::WriteInPlace), None, Some(2));
+        let read = in_place
+            .read_back(Retention::new(DEFAULT_RETENTION).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(read[0].store, Err(EpochError::Damaged(_))),
+            "{read:?}"
+        );
+        assert!(read[1].store.is_ok());
+
+        let (_dirc, more) = blank();
+        let mut config = config(&more);
+        config.fault = Some(ModelFault::KeepOneMore);
+        config.halt_after_epoch = Some(Epoch(10));
+        run_model(&config);
+        let (_, lines) = again(&more, Some(ModelFault::KeepOneMore), None, None);
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.starts_with("RETAIN "))
+                .count(),
+            9
         );
     }
 
@@ -734,15 +1394,24 @@ mod tests {
         config.halt_after_epoch = Some(Epoch(1));
         run_model(&config);
 
-        // The final flush of the first commit fails: epoch 2 is on the device and is
-        // never acknowledged, and the knob names it.
+        // The final flush of the first commit (flush 3: the block, the payload, the
+        // header) fails: epoch 2 is on the device and is never acknowledged, and the
+        // knob names it.
         config.halt_after_epoch = Some(Epoch(2));
         config.disk_fault = Some(DiskFault::FlushFailsOnce(
-            std::num::NonZeroU32::new(2).unwrap(),
+            std::num::NonZeroU32::new(3).unwrap(),
         ));
         let (exit, lines) = run_model(&config);
         assert_eq!(exit, ModelExit::Halted(Epoch(3)));
-        assert_eq!(&lines[lines.len() - 2..], ["COMMIT 3 9", "HALT 3"]);
+        assert_eq!(
+            &lines[lines.len() - 3..lines.len() - 1],
+            [
+                "COMMIT 3 9",
+                "# DELTA epoch 3 parent 1: 2 of 9 cells written"
+            ]
+        );
+        assert!(lines.contains(&"# DEVICE holds epoch 2, which a failed commit wrote and did not acknowledge; the next commit is for the epoch after it".to_owned()));
+        assert_eq!(lines.last().unwrap(), "HALT 3");
         assert!(!lines.iter().any(|line| line.starts_with("COMMIT 2 ")));
 
         // A knob below the epoch on the device: the first commit halts.
@@ -781,8 +1450,8 @@ mod tests {
         let error = ModelConfig::from_command_line(&logless, |_| None).unwrap_err();
         assert!(error.to_string().contains("no log file"), "{error}");
 
-        // One commit of the model: its payload, the header last, and the two flushes
-        // that have something to flush.
+        // One commit of the model: nine blocks in the arena, the root's payload, the
+        // header last, and the three flushes that have something to flush.
         config.interval = NonZeroU64::new(3).unwrap();
         config.tick_pause = Duration::ZERO;
         config.halt_after_epoch = Some(Epoch(1));
@@ -795,10 +1464,13 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(writes.first(), Some(&1));
+        let arena = 2 * DEFAULT_GEOMETRY.slot_sectors;
+        assert_eq!(&writes[..72], (arena..arena + 72).collect::<Vec<_>>());
+        assert_eq!(writes[72], 1);
         assert_eq!(writes.last(), Some(&0));
         assert_eq!(writes.iter().filter(|lba| **lba == 0).count(), 1);
-        assert_eq!(requests.iter().filter(|r| !r.is_write()).count(), 2);
+        assert_eq!(requests.iter().filter(|r| !r.is_write()).count(), 3);
+        assert!(!requests[72].is_write());
 
         // The faulty model writes sector 0 before it reports, and changes no byte.
         let before = disk.read_bytes().unwrap();
@@ -825,7 +1497,7 @@ mod tests {
         absent.disk = dir.path().join("absent.img");
         assert!(run(&absent, &mut Vec::new()).is_err());
 
-        // A checkpoint without the model's counter cell.
+        // A checkpoint that is not a root of the model's layout.
         let mut device = FileDevice::open(disk.path()).unwrap();
         let foreign = CheckpointImage {
             epoch: Epoch(1),

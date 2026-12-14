@@ -1,7 +1,7 @@
 # TardisOS Milestone 1: The Counter That Remembers
 
-Status: **draft for approval.** No code exists for this milestone. The nine open decisions
-at the end each carry a recommendation; nothing is built until they are chosen. The draft
+Status: **approved.** The owner chose the recommended option for all nine open decisions at
+the end; they are recorded in [ADR 0002](adr/0002-milestone-1-decisions.md). The draft
 has been through one adversarial review; what it changed is listed under
 "Review of the first draft".
 
@@ -56,11 +56,12 @@ learn that the device is longer than two slots (open decision 8).
 - A commit never writes a block that the root it would fall back to refers to.
 - The store of an epoch equals its parent's store with its delta applied, and a commit
   writes exactly the blocks of its delta.
-- After any crash, the recovered root holds the K epochs that last reached their commit
-  point. Every acknowledged epoch newer than the oldest of them is among them.
+- After any crash, the recovered root holds the last K epochs that reached their commit
+  point (whose root became durable). Every acknowledged epoch at least as new as the
+  oldest of them is among them.
 - With a geometry that passes the build-time check, a commit never runs out of blocks.
 - Root bytes and block placement are a function of the previous root, the epoch resumed
-  from and the new store.
+  from, its store as the live image reads it, and the new store.
 
 **Must be observably true (tests, under QEMU):**
 
@@ -191,7 +192,40 @@ pages of which each epoch touches one or two (open decision 7).
 
 ## SPEC: Verus epoch model
 
-This stub has not been run through Verus, and it is a sketch of the abstract layer only.
+**Status: written and verified** in `crates/tardis-epoch` (lemmas 1 to 8; see its README
+for the invariant table and lemma names). The sketch below is kept as it was reviewed.
+What the real model does differently, and why:
+
+- A root is a map from epoch to entry, not a sequence. The checkpoint it is stored in is
+  a map from cell id to value already, so ordering and unique epochs hold by
+  construction and the newest epoch is the largest key.
+- `holds` is gone. `read` checks each block against the length and hash in its entry, as
+  recovery does, and returns the bytes it found. The proofs show those bytes are the
+  committed ones by framing: no step writes a block that a root a crash or a read can
+  find refers to. The hash check then passes because equal values have equal hashes;
+  nothing infers a value from its hash.
+- The entry codec is a parameter (`Codec`, a pair of specification functions). The
+  proofs need only that decoding inverts encoding on the roots committed; the byte-level
+  codec of the next build step provides that.
+- `epoch_step` is `machine::step`, over a machine whose arena has a durable copy, a copy
+  that reads return and a set of blocks with a write pending, and whose slots are
+  either quiet or in the state a failed `commit_exec` leaves, described only by
+  `tardis-slot`'s contract (`commit_outcome`). Step 1 and 2 of the protocol are one step,
+  `Start`, which plans only after its flush succeeded; `witness_flush_is_needed` shows a
+  concrete crash that destroys a retained epoch when a plan is made without that flush.
+- The delta is `next.restrict(changed(parent, next))` with a `filter`: sets in this
+  `vstd` are finite, and `Set::new` returns an `Option`.
+- The spine lemma also states that an epoch retained before and after a step has the
+  same entry; what the new entry reads as is in `commit_reads_back` (at the
+  acknowledgement) and `lemma_resolve` (when a crash or a flush finds the root of a
+  failed slot commit).
+- J4 and J6, and the two boundary items they come from, are made precise: an epoch
+  reaches its commit point when its root becomes durable (a header write that a crash
+  tears does not count, and with the old wording J4 was false for it), and the plan
+  depends on the resumed epoch's store as well, which the live image determines.
+
+The original sketch: it has not been run through Verus, and it is a sketch of the
+abstract layer only.
 Known gaps, to be closed when the spec is written for real: `holds(a, r)` means "block
 `r.block` of the arena has the value committed under `r`" and is defined by the history,
 not by a hash; `epoch_step` is left without a body; `recover_root` decodes the recovered
@@ -274,9 +308,9 @@ pub proof fn retained_epochs_stable(pre: Machine, post: Machine)
 | J1 | Retained epochs are readable | For the root `recover` returns, every entry reads as the store committed under its epoch. |
 | J2 | Deltas are sound | `store(e) == apply(store(parent(e)), delta(e))`, and commit `e` writes exactly the blocks of `delta(e)`. |
 | J3 | The fallback is never written | A commit writes only blocks outside `referenced(good root)`. |
-| J4 | Retention | After any crash the recovered root holds the K epochs that last reached their commit point; every acknowledged epoch newer than the oldest of them is among them. An epoch that reached its commit point and was never acknowledged takes a place in the K. |
+| J4 | Retention | After any crash the recovered root holds the last K epochs that reached their commit point, where an epoch reaches it when its root becomes durable: a flush returns after its header write, or a crash keeps that write. Every acknowledged epoch at least as new as the oldest of them is among them. An epoch that reached its commit point and was never acknowledged takes a place in the K. |
 | J5 | Space | With an accepted geometry, allocation always succeeds. |
-| J6 | Determinism | The new root and the placement of every block are a function of the previous root, the epoch resumed from and the new store. |
+| J6 | Determinism | The new root and the placement of every block are a function of the previous root, the epoch resumed from, that epoch's store (what the live image reads for it) and the new store. |
 | J7 | History only grows | A commit after a boot into epoch E has an epoch above every epoch in the root and parent E, and changes what no retained epoch reads as. |
 
 **Proof order**
@@ -328,8 +362,61 @@ If lemma 9 fights back, simplify the root layout before adding proof machinery.
 | Arena never fills | Property | Over long random runs at the smallest accepted geometry, no commit fails for space. |
 | Root decoder fuzz | Fuzz | Arbitrary bytes never decode to a root that refers outside the arena, repeats an epoch, or breaks ordering. |
 | Determinism, with history | Determinism | Two runs from the same image, with the same boots into the past, give byte-identical live images, and byte-identical whole devices when no boot was killed or faulted; a golden digest pins it across hosts. |
+| Root fits the smallest slot | Regression shape | For K in {1, 2, 3, 4, 5, 7, 8, 9, 16} and 1 to 48 cells, a slot one sector smaller than a root of K entries needs (worked out in the test from the encodings) is refused, and at exactly that size K + 1 commits of every cell succeed. Found in review: the slot half of the space bound was outside every proof, and dropping `tardis-slot`'s 16 bytes per cell from `Layout::required_slot_sectors` still verified. Now proved too (`lemma_checkpoint_fits_slot`; `commit_epoch` never returns `SlotError::TooLarge`). |
+| Retry after the resumed epoch aged out | Regression shape | After a boot into the oldest retained epoch, a commit reaches its commit point unacknowledged (its last flush fails) and is retried in the same boot. The retry plans on a root that no longer retains the resumed epoch: it writes every cell, takes the resumed epoch as parent, and every retained epoch reads back. Found while proving step 4, where the model first assumed the resumed epoch was always in the good root. |
+| RETAIN lines over a damaged root | Regression shape | Every boot over a damaged image lists each epoch of the root with a `RETAIN` line (its parent and its `COMMIT` counter), or with a `# DAMAGED BLOCK` line that says it has none, also after `NO VALID CHECKPOINT`; the first commit of a fresh start over a damaged root is one past the newest listed epoch. Found in review: `check_retained` judges the listing only after `RESUME` or `NO SUCH EPOCH`, and the damage scenario did not check it, so a kernel that skipped the listing after a fresh start over a damaged root passed every QEMU test. |
 
 Any bug found during the milestone gets its own row before it is fixed.
+
+### Rows and the host tests that check them
+
+Host tests are in `crates/tardis-epoch/tests/epoch`, on `tardis-slot`'s simulated
+tearing device. The QEMU tests are in `crates/tardis-harness/tests/qemu` and are
+listed in the second table; each runs first against the model machine in
+`crates/tardis-harness/tests/model`, where a model with the defect shows that it fails.
+
+| Row | Host test |
+|---|---|
+| Retry without a reboot, with an arena | `retry::the_scenario_is_the_dangerous_one`, `retry::a_retry_killed_anywhere_three_crashes_deep_reads_back` |
+| Boot into the past | `edge::a_boot_into_the_past_commits_above_every_epoch_with_the_old_one_as_parent` |
+| Epoch not retained | `edge::an_epoch_that_aged_out_or_never_existed_is_reported_and_nothing_resumes`, `edge::a_blank_device_has_no_checkpoint_whatever_is_named` |
+| Fewer than K commits | `edge::with_fewer_than_k_commits_exactly_those_are_retained` |
+| Delta is small | `delta::an_unchanged_store_writes_no_block`, `delta::the_first_commit_writes_every_cell_into_the_lowest_blocks`, `delta::changed_cells_share_nothing_and_unchanged_cells_share_their_block`, `delta::blocks_written_are_exactly_the_cells_changed` |
+| Read back every epoch | `readback::every_retained_epoch_reads_back_as_committed`, `readback::a_long_fixed_schedule_reads_back` |
+| Naming the newest epoch | `edge::naming_the_newest_epoch_gives_the_same_bytes_as_naming_none` |
+| Abandoned commit | `edge::an_abandoned_commit_leaves_the_live_image_of_every_later_epoch_unchanged` |
+| No epoch is whole | `damage::damage_to_a_block_every_epoch_shares_leaves_no_epoch_whole` |
+| Damaged block | `damage::a_damaged_block_affects_exactly_the_epochs_that_refer_to_it`, `damage::a_named_epoch_that_is_damaged_gets_no_substitute`, `errors::a_block_whose_hash_does_not_match_is_reported_with_its_cell` |
+| Damaged slot, with history | `damage::damage_to_the_newer_slot_recovers_the_older_root_with_every_epoch` |
+| Arena never fills | `edge::the_arena_never_fills_at_the_smallest_geometry` |
+| Root decoder fuzz | `crates/tardis-epoch/fuzz` targets `decode_entry` and `decode_root`; on the host `codec::*` |
+| Root fits the smallest slot | `edge::the_smallest_accepted_slot_holds_a_root_of_k_entries` |
+| Retry after the resumed epoch aged out | `edge::a_retry_whose_resumed_epoch_aged_out_writes_every_cell` |
+
+`errors::*` covers every typed error (layouts, commits and recoveries refused, the device
+untouched where promised).
+
+| Row | QEMU test (`crates/tardis-harness/tests/qemu`) |
+|---|---|
+| Milestone 0 rows | The Milestone 0 tests, judged by the restated checkers (`check_retained`, and `check_resume_bounds` and `check_epochs_monotone` over history) |
+| Retry without a reboot, with an arena | `fault::commits_resume_after_one_failed_flush` reads every retained epoch back after the retry |
+| Retained epochs listed | `history::retained_epochs_are_listed` |
+| Boot into the past | `history::boot_into_the_past` |
+| Epoch not retained | `history::an_epoch_not_retained_is_refused` |
+| Fewer than K commits | `history::fewer_than_k_commits` |
+| Delta is small | `history::a_commit_writes_only_the_cells_that_changed`: the write log shows that a commit writes exactly the blocks of the cells whose hash changed, none the root before it refers to |
+| Read back every epoch | `history::every_retained_epoch_reads_back`: a boot into each retained epoch, then the commit the straight run made after it |
+| Kill anywhere, with history | `kill::anywhere`, `kill::epochs_never_regress`: about one boot in four names a retained epoch or one just past the window |
+| Kill inside a delta write | `history::kills_inside_a_commit_keep_the_history`; `kill::anywhere` counts the landings in block writes and fails from 50 schedules on without one |
+| Failed commit, then the past | `history::a_failed_commit_then_the_past` |
+| Halt knob after a boot into the past | `history::the_halt_knob_after_a_boot_into_the_past` |
+| Naming the newest epoch | `history::naming_the_newest_changes_no_bytes` |
+| Abandoned commit | `history::an_abandoned_commit_changes_no_live_bytes` |
+| No epoch is whole | `history::a_damaged_block_is_reported`, its third case |
+| Damaged block | `history::a_damaged_block_is_reported` |
+| RETAIN lines over a damaged root | `history::a_damaged_block_is_reported`: the listing in all three cases, and `check_boot_shape` on the third; on the model machine, `a_machine_that_lists_nothing_after_a_damaged_root_is_caught` (`no-retain-after-damage`) |
+| Damaged slot, with history | `history::a_damaged_slot_keeps_the_history` |
+| Determinism, with history | `determinism::golden_history`: two runs with a boot into the past, and the digest of the live image in `tests/golden/live-with-history.txt` |
 
 ## Contract between kernel and harness
 
@@ -376,6 +463,34 @@ Build order:
 8. The recorded demo.
 
 The house rules of Milestone 0 apply, with new newtypes `BlockNo` and `Retention`.
+
+Status: steps 1 to 4 are done. `tardis-epoch` verifies (lemmas 1 to 9, no assumption
+and no trusted item), its host tests pass, both fuzz targets exist, and the delta commit
+has an iai-callgrind baseline. The fuzz targets ran for ten minutes each without a
+finding then, and for the hour of the definition of done at the close-out.
+
+Steps 6 and 7 are done on the kernel side: the table task (32 table pages, 37 one-page
+cells), commits through `commit_epoch` with a RAM copy of the parent, the `RETAIN`
+lines, the `resume_epoch` knob, `NO SUCH EPOCH`, `# DAMAGED BLOCK`, the arena sized from
+`TARDIS_K` and the task's cells (`crates/tardis-harness/arena-sectors.txt`), and the
+golden digests written again on purpose. The harness parses the new lines, accepts
+arena images and the new first-commit rule, and the Milestone 0 rows pass against the
+new kernel with the flush numbers moved (1 after the blocks, 2 after the root's
+payload, 3 final).
+
+Step 5 is done, after the kernel rather than before it: the model machine commits and
+recovers through `tardis-epoch`, the checkers are restated over history, every QEMU
+row above has a scenario that passes against the model and the kernel, and each new
+checker and scenario is shown to fail for a model with the defect. The kill schedules
+mix in boots into the past.
+
+Step 8 is done, and with it the close-out: the recorded demo is in
+`docs/demo/milestone-1/` (`scripts/record-history-demo.sh`), and the evidence for the
+definition of done is in `docs/evidence/` under names that start with `milestone-1-`:
+1,000 kill schedules with history without a failure, an hour of each decoder fuzz target
+without a finding, coverage of every crate with the benchmarks run again, and three
+local runs of the determinism tests. Two boxes below wait for a CI run on GitHub of the
+Milestone 1 head: the second host of the determinism test, and "CI is green end to end".
 
 ## Open decisions
 
@@ -425,14 +540,16 @@ tight; and J7.
 
 ## Definition of done
 
-- [ ] The nine open decisions are recorded in ADR 0002
-- [ ] The Verus epoch model verifies, lemmas 1 to 9 proved, no `assume`, and no trusted assumption beyond Milestone 0's
-- [ ] Every Milestone 0 gate is still green, `tardis-slot`'s proofs over the widened device model included
-- [ ] Every test in the RED table exists and passes
-- [ ] Kill-anywhere with history has run at least 1,000 schedules without a failure
-- [ ] The determinism test with history passes on two separate hosts
-- [ ] The root decoder fuzz target has run for an hour with no findings
-- [ ] Host crates meet the coverage floor, and CI is green end to end
-- [ ] The iai-callgrind baseline covers a delta commit next to the full encode
-- [ ] A recorded demo shows the counter resuming from the newest epoch after a kill, and from an older epoch on request
-- [ ] `CLAUDE.md`, README and public API doc comments cover the new crate and the changed contract
+Milestone 1 is done when every box below is ticked, with no TODO, FIXME or stub left in the crates.
+
+- [x] The nine open decisions are recorded in ADR 0002 (`docs/adr/0002-milestone-1-decisions.md`, sections 1 to 9 and the table "Decisions at a glance"; the choices made while building are in its two "Notes" sections)
+- [x] The Verus epoch model verifies, lemmas 1 to 9 proved, no `assume`, and no trusted assumption beyond Milestone 0's (`scripts/verify.sh`, the full run of 2026-12-14: `tardis-slot` 171 items and `tardis-epoch` 298 items, 0 errors; its strict guard finds no `assume`, `admit`, trusted item or `verifier::` attribute in `crates/tardis-epoch/src`)
+- [x] Every Milestone 0 gate is still green, `tardis-slot`'s proofs over the widened device model included (on the development container at the Milestone 1 head: `cargo fmt --all --check`, the four clippy commands of `CLAUDE.md`, `scripts/verify.sh`, the host tests, the QEMU tests, the coverage floors and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`; the Milestone 0 rows pass against the Milestone 1 kernel, judged by the restated checkers. That the same gates are green on GitHub is the CI box below)
+- [x] Every test in the RED table exists and passes (the maps "Rows and the host tests that check them" above; `cargo test -p tardis-slot` 109, `-p tardis-epoch` 40, `-p tardis-harness --lib --test model` 195, `-p tardis-kernel --lib` 29 and `-p tardis-harness --test qemu` 32 tests, 0 failed. The row "Root decoder fuzz" is the fuzz box below, "Kill anywhere, with history" the kill box)
+- [x] Kill-anywhere with history has run at least 1,000 schedules without a failure (`docs/evidence/milestone-1-kill-schedules-1000.log`: 1,000 schedules with distinct seeds, 0 failures, every boot judged by every checker; 1,986 kills, 400 of them in the block writes of a commit, 113 inside the slot commit before its commit point, 47 after it and before the acknowledgement; 510 of the killed boots, in 427 schedules, named an epoch. Sources of commit `cd4b5a7`; the head of the log names the QEMU version and the command)
+- [x] The determinism test with history passes on two separate hosts (`docs/evidence/milestone-1-determinism.md`: three runs on the development container, and CI run 49255512654 on a GitHub-hosted `ubuntu-24.04` runner at commit `57c6565`, where `determinism::golden` and `determinism::golden_history` pass against digests written on the container)
+- [x] The root decoder fuzz target has run for an hour with no findings (`docs/evidence/milestone-1-fuzz-one-hour.md`, with both libFuzzer logs in full: `decode_root` 116,347,737 runs and `decode_entry` 533,571,903 runs in 3,701 s each, no artifact)
+- [x] Host crates meet the coverage floor, and CI is green end to end (`docs/evidence/milestone-1-coverage.md`, `tardis-slot` 98.96%, `tardis-epoch` 98.58%, `tardis-harness` 98.65% of lines; CI run 49255512654 at commit `57c6565` is green in all three jobs: Verus, the host job with the QEMU tests and coverage floors, and the fuzz crates. The hand-started kill-schedule job is skipped by design)
+- [x] The iai-callgrind baseline covers a delta commit next to the full encode (`crates/tardis-epoch/benches/commit.baseline.txt` next to `crates/tardis-slot/benches/encode.baseline.txt`; run again on 2026-12-14 with no change in any instruction count, `docs/evidence/milestone-1-coverage.md`: one changed cell of 64 costs 2,309,123 instructions, all 64 cost 7,174,110)
+- [x] A recorded demo shows the counter resuming from the newest epoch after a kill, and from an older epoch on request (`docs/demo/milestone-1/`: `demo.gif`, eight frames, four serial transcripts. Killed after `COMMIT 16 152`, the next boot prints `RESUME 16 152`; a later boot asks for epoch 15, prints `RESUME 15 142`, shows `EPOCH: 15`, `COUNTER: 142` and commits epoch 23 with parent 15. As tests: `history::boot_into_the_past`, `history::retained_epochs_are_listed`)
+- [x] `CLAUDE.md`, README and public API doc comments cover the new crate and the changed contract (`crates/tardis-epoch/CLAUDE.md` and `README.md`; the root `CLAUDE.md` and `README.md` and the kernel and harness ones describe `RETAIN`, `NO SUCH EPOCH`, `# DAMAGED BLOCK`, `resume_epoch` and the arena; `missing_docs` is a workspace lint, clippy runs with `-D warnings`, and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` passes)

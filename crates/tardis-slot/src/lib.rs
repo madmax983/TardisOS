@@ -101,6 +101,14 @@
 //! A slot occupies `Geometry::slot_sectors` sectors: slot A starts at LBA 0 and slot B
 //! at LBA `slot_sectors`. In a slot, the header is the first sector and the payload
 //! starts in the second.
+//!
+//! After slot B the device may hold an arena of `Geometry::arena_sectors` sectors, which
+//! belongs to the layer above (Milestone 1's epoch store); 0 is the device of
+//! Milestone 0. The device model and the crash assumptions cover the arena, and the
+//! proofs show that neither function writes an arena sector, that a crash during a
+//! commit leaves the arena as it was persisted before the commit, and that what both
+//! functions return does not depend on the arena's contents (`refine::arena_kept`,
+//! `refine::spares_arena`, `refine::lemma_decode_ignores_arena`).
 #![no_std]
 // Verus generates undocumented `is_*` and `get_*` helpers for public enums. They exist
 // only while verifying, so the lint is switched off only then.

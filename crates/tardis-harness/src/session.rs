@@ -10,17 +10,19 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use tardis_slot::Epoch;
+use tardis_slot::{Epoch, SlotId};
 use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
 
-use crate::image::{inspect_bytes, DiskImage, SlotState};
-use crate::kill::{KillPlan, KillSchedule, KillTracker, DISK_POLL};
+use crate::image::{
+    blocks_of, changed_blocks, inspect_bytes, root_entries_in, slot_range, DiskImage, SlotState,
+};
+use crate::kill::{past_epoch, KillPlan, KillSchedule, KillTracker, DISK_POLL};
 use crate::qemu::{
     default_iso_path, default_qemu_program, ensure_iso_exists, DiskFault, QemuConfig,
 };
 use crate::qmp::QmpClient;
-use crate::serial::{EventKind, LineSplitter, SerialEvent};
+use crate::serial::{Counter, EventKind, LineSplitter, SerialEvent};
 
 /// The environment variable that overrides [`DEFAULT_BOOT_TIMEOUT`], in seconds.
 pub const BOOT_TIMEOUT_ENV: &str = "TARDIS_BOOT_TIMEOUT_SECS";
@@ -61,9 +63,72 @@ pub struct BootTranscript {
     pub end: BootEnd,
     /// What the process wrote to standard error.
     pub stderr: String,
+    /// The epoch the boot was asked to resume (`opt/tardis/resume_epoch`); `None` when
+    /// it was asked for the newest.
+    pub resume_epoch: Option<Epoch>,
+}
+
+/// One `RETAIN` line: an epoch the device retains, its parent and its counter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retained {
+    /// The retained epoch.
+    pub epoch: Epoch,
+    /// The epoch its store was derived from; 0 for a first commit.
+    pub parent: Epoch,
+    /// The counter its state holds.
+    pub counter: Counter,
 }
 
 impl BootTranscript {
+    /// A boot that printed `events` and was killed, asked for no epoch. For tests and
+    /// for checkers given hand-made histories.
+    #[must_use]
+    pub const fn killed(events: Vec<SerialEvent>) -> Self {
+        Self {
+            events,
+            tail: Vec::new(),
+            end: BootEnd::Killed,
+            stderr: String::new(),
+            resume_epoch: None,
+        }
+    }
+
+    /// The `RETAIN` lines of the boot, in order.
+    #[must_use]
+    pub fn retained(&self) -> Vec<Retained> {
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                SerialEvent::Retain {
+                    epoch,
+                    parent,
+                    counter,
+                } => Some(Retained {
+                    epoch: *epoch,
+                    parent: *parent,
+                    counter: *counter,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the boot printed its whole list of retained epochs: after the boot
+    /// report it printed a line that comes only after the list, a `TICK`, a `COMMIT` or
+    /// a `HALT`. A boot killed while it listed has printed only the oldest epochs.
+    #[must_use]
+    pub fn listed_all(&self) -> bool {
+        self.events
+            .iter()
+            .skip_while(|event| !event.is_boot_report())
+            .any(|event| {
+                matches!(
+                    event,
+                    SerialEvent::Tick(_) | SerialEvent::Commit { .. } | SerialEvent::Halt(_)
+                )
+            })
+    }
+
     /// The first `RESUME` or `NO VALID CHECKPOINT` of the boot.
     #[must_use]
     pub fn boot_report(&self) -> Option<&SerialEvent> {
@@ -125,20 +190,41 @@ pub enum KillLanding {
     /// No commit was in flight: the boot left the image as it found it, or every
     /// checkpoint on it was acknowledged.
     BetweenCommits,
+    /// Inside a commit, in its block writes: the boot wrote arena blocks that the root
+    /// left on the image does not refer to, and no slot holds a checkpoint that was not
+    /// acknowledged or a torn one. The commit was cut before it wrote its root.
+    InBlockWrites,
     /// Inside a commit, before its commit point: a slot the boot wrote does not hold a
     /// valid checkpoint.
     BeforeCommitPoint,
     /// After the commit point and before the acknowledgement: the image holds an epoch
-    /// later than any the boot reported or acknowledged.
+    /// later than any the boot reported, listed or acknowledged.
     Unacknowledged,
+}
+
+impl KillLanding {
+    /// Whether the kill found a commit in flight.
+    #[must_use]
+    pub const fn in_commit(self) -> bool {
+        !matches!(self, Self::BetweenCommits)
+    }
 }
 
 /// Where the end of `boot` found the image: `before` and `after` are the bytes of the
 /// image before and after the boot.
 ///
+/// A commit writes its blocks into the arena before it touches a slot, and only into
+/// blocks free in the root it falls back to. So arena blocks that changed and that the
+/// root after the boot does not refer to were written by a commit that never wrote its
+/// root. A block an acknowledged commit of the boot wrote is referenced by the root
+/// after it as long as that commit's epoch is still retained; when a boot committed so
+/// often that one of its own epochs aged out, the blocks cannot be told apart and the
+/// kill counts as between commits.
+///
 /// # Errors
 ///
-/// When the two are not images of the same geometry.
+/// When the two are not images of the same geometry, or a root on the image after the
+/// boot is partly a root.
 pub fn classify_landing(
     before: &[u8],
     after: &[u8],
@@ -148,25 +234,45 @@ pub fn classify_landing(
     let report = inspect_bytes(after, geometry)?;
     inspect_bytes(before, geometry).context("the image before the boot")?;
     // Both are images of `geometry`, so they have the same length.
-    let half = after.len() / 2;
+    let part = |range: std::ops::Range<u64>| -> Result<std::ops::Range<usize>> {
+        Ok(usize::try_from(range.start)?..usize::try_from(range.end)?)
+    };
+    let (a, b) = (
+        part(slot_range(geometry, SlotId::A)?)?,
+        part(slot_range(geometry, SlotId::B)?)?,
+    );
+    let changed = |range: &std::ops::Range<usize>| before[range.clone()] != after[range.clone()];
     let written_and_invalid = |state: SlotState, changed: bool| state.epoch().is_none() && changed;
-    if written_and_invalid(report.a, before[..half] != after[..half])
-        || written_and_invalid(report.b, before[half..] != after[half..])
-    {
+    if written_and_invalid(report.a, changed(&a)) || written_and_invalid(report.b, changed(&b)) {
         return Ok(KillLanding::BeforeCommitPoint);
     }
     let known = boot
         .events
         .iter()
         .filter_map(|event| match event {
-            SerialEvent::Resume { epoch, .. } | SerialEvent::Commit { epoch, .. } => Some(*epoch),
+            SerialEvent::Resume { epoch, .. }
+            | SerialEvent::Commit { epoch, .. }
+            | SerialEvent::Retain { epoch, .. } => Some(*epoch),
             _ => None,
         })
         .max()
         .unwrap_or(Epoch(0));
     let on_image = report.a.epoch().max(report.b.epoch()).unwrap_or(Epoch(0));
-    Ok(if before != after && on_image > known {
-        KillLanding::Unacknowledged
+    if before != after && on_image > known {
+        return Ok(KillLanding::Unacknowledged);
+    }
+    let entries = root_entries_in(after, geometry)?.unwrap_or_default();
+    let oldest = entries.iter().map(|entry| entry.epoch).min();
+    let own_epochs_retained = boot.commits().all(|event| match event {
+        SerialEvent::Commit { epoch, .. } => oldest.is_some_and(|oldest| *epoch >= oldest),
+        _ => true,
+    });
+    let referenced = blocks_of(&entries);
+    let stray = changed_blocks(before, after, geometry)?
+        .iter()
+        .any(|block| !referenced.contains(block));
+    Ok(if stray && own_epochs_retained {
+        KillLanding::InBlockWrites
     } else {
         KillLanding::BetweenCommits
     })
@@ -200,6 +306,8 @@ pub struct BootRequest {
     /// A file that receives the log of every write and flush request to the image
     /// during this boot, for [`crate::writelog::read_write_log`].
     pub write_log: Option<PathBuf>,
+    /// The retained epoch the kernel is asked to resume in place of the newest.
+    pub resume_epoch: Option<Epoch>,
 }
 
 impl BootRequest {
@@ -212,6 +320,7 @@ impl BootRequest {
             screendump: None,
             disk_fault: None,
             write_log: None,
+            resume_epoch: None,
         }
     }
 
@@ -224,7 +333,15 @@ impl BootRequest {
             screendump: None,
             disk_fault: None,
             write_log: None,
+            resume_epoch: None,
         }
+    }
+
+    /// Asks the kernel to resume `epoch` in place of the newest retained epoch.
+    #[must_use]
+    pub const fn with_resume_epoch(mut self, epoch: Epoch) -> Self {
+        self.resume_epoch = Some(epoch);
+        self
     }
 
     /// Makes the checkpoint device fail during the boot.
@@ -339,6 +456,7 @@ impl BootSession {
         let mut config = QemuConfig::new(&self.iso, self.disk.path())
             .program(&self.program)
             .halt_after_epoch(request.halt_after_epoch)
+            .resume_epoch(request.resume_epoch)
             .disk_fault(request.disk_fault)
             .write_log(request.write_log.clone())
             .qmp_socket(request.screendump.as_ref().map(|s| s.socket.clone()));
@@ -422,6 +540,7 @@ impl BootSession {
                 BootEnd::Exited(status.code())
             },
             stderr,
+            resume_epoch: request.resume_epoch,
         };
         if timed_out {
             bail!(
@@ -436,7 +555,8 @@ impl BootSession {
 
     /// Carries out a kill schedule, then boots once more to see what the last kill left.
     ///
-    /// The final boot is killed as soon as it printed its boot report. The result has
+    /// A boot the schedule sends into the past names the epoch [`past_epoch`] picks from
+    /// the root on the image before that boot. The final boot names none and is killed as soon as it printed its boot report. The result has
     /// one transcript per boot, the final one included.
     ///
     /// # Errors
@@ -461,8 +581,19 @@ impl BootSession {
         let last = KillPlan::at_first(EventKind::BootReport);
         let mut before = self.disk.read_bytes()?;
         for (boot, plan) in schedule.boots.iter().chain([&last]).enumerate() {
+            let mut request = BootRequest::kill(*plan);
+            if let Some(depth) = schedule.past_depth(boot) {
+                let retained: Vec<Epoch> = self
+                    .disk
+                    .root_entries()?
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|entry| entry.epoch)
+                    .collect();
+                request = request.with_resume_epoch(past_epoch(depth, &retained));
+            }
             let transcript = self
-                .boot(&BootRequest::kill(*plan))
+                .boot(&request)
                 .await
                 .with_context(|| format!("boot {boot} of schedule [{schedule}]"))?;
             if boot < schedule.boots.len() {
@@ -495,12 +626,7 @@ mod tests {
     use crate::serial::Counter;
 
     fn transcript(events: Vec<SerialEvent>) -> BootTranscript {
-        BootTranscript {
-            events,
-            tail: Vec::new(),
-            end: BootEnd::Killed,
-            stderr: String::new(),
-        }
+        BootTranscript::killed(events)
     }
 
     #[test]
@@ -532,7 +658,7 @@ mod tests {
 
     #[test]
     fn a_kill_is_classified_by_what_it_left_on_the_image() {
-        use tardis_slot::{commit_exec, CellId, CheckpointImage, SlotId};
+        use tardis_slot::{commit_exec, CellId, CheckpointImage};
 
         use crate::image::{Damage, FileDevice, Region, DEFAULT_GEOMETRY};
 
@@ -600,6 +726,18 @@ mod tests {
             landing(&epoch_1, &epoch_2, vec![resume(1), ack(2)]),
             KillLanding::BetweenCommits
         );
+
+        // Blocks in the arena and both slots as they were: a commit cut in its block
+        // writes.
+        let mut blocks = epoch_2.clone();
+        let arena = crate::image::arena_range(DEFAULT_GEOMETRY).unwrap();
+        blocks[usize::try_from(arena.start).unwrap()] ^= 1;
+        assert_eq!(
+            landing(&epoch_2, &blocks, vec![resume(2)]),
+            KillLanding::InBlockWrites
+        );
+        assert!(KillLanding::InBlockWrites.in_commit());
+        assert!(!KillLanding::BetweenCommits.in_commit());
 
         let boot = transcript(vec![]);
         assert!(classify_landing(&blank[1..], &blank, DEFAULT_GEOMETRY, &boot).is_err());

@@ -1,0 +1,6 @@
+# BLAKE3 digest of the live image (both slots, then every arena block a valid root
+# refers to, in ascending order) after a run from a blank image to epoch 4,
+# a boot into epoch 2 and a run to epoch 6, for the default N and K and the image
+# geometry. Written by
+#   TARDIS_BLESS_GOLDEN=1 cargo test -p tardis-harness --test qemu determinism::golden_history
+live 2453eb53d186c89782d4b4a20b825bf6962a395a41c1d7af52d60da918630378

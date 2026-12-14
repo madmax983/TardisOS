@@ -64,9 +64,12 @@ impl SlotId {
 /// The geometry of a device, fixed when its image is built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Geometry {
-    /// Sectors in one slot: one header sector plus the payload sectors. The device is
-    /// exactly two slots long.
+    /// Sectors in one slot: one header sector plus the payload sectors.
     pub slot_sectors: u64,
+    /// Sectors in the arena that follows slot B, to the end of the device. 0 for a
+    /// device that is exactly two slots long, as in Milestone 0. The slot code never
+    /// reads or writes the arena.
+    pub arena_sectors: u64,
 }
 
 /// A checkpoint in executable form: an epoch and the cells of the store.

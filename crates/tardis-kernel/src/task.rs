@@ -3,15 +3,19 @@
 //!
 //! The task is the machine's durable computation. Everything it is made of lives in a
 //! region of its own at virtual addresses no build of the kernel moves, and that region
-//! plus the saved registers is exactly what a checkpoint holds:
+//! plus the saved registers is exactly what a checkpoint holds. The page numbers are in
+//! [`crate::region`]:
 //!
 //! | Page | Address | Contents | Checkpointed |
 //! |---|---|---|---|
 //! | 0 | `0xffff_ffff_d000_0000` | The task's code, copied from the kernel image at a fresh start | yes |
 //! | 1 | `0xffff_ffff_d000_1000` | State: the counter (offset 0) and the work value (offset 8) | yes |
-//! | 2 | `0xffff_ffff_d000_2000` | The line ring: 512 values the task has printed | yes |
-//! | 3 | `0xffff_ffff_d000_3000` | Not mapped: a stack overflow faults | no |
-//! | 4, 5 | `0xffff_ffff_d000_4000` | Stack; the first `RSP` is `0xffff_ffff_d000_6000` | yes |
+//! | 2 to 33 | `0xffff_ffff_d000_2000` | The table of past values: the last 16,384 numbers the task printed | yes, one cell per page |
+//! | 34 | `0xffff_ffff_d002_2000` | Not mapped: a stack overflow faults | no |
+//! | 35, 36 | `0xffff_ffff_d002_3000` | Stack; the first `RSP` is `0xffff_ffff_d002_5000` | yes |
+//!
+//! Every cell is one page (`tardis_epoch` stores one cell in one 4 KiB block): the
+//! registers are the first 144 bytes of a page of their own, the rest of it zero.
 //!
 //! # What the task does
 //!
@@ -20,11 +24,16 @@
 //!
 //! 1. Run 150 000 rounds of a multiply-add-xorshift over the work value. This is the
 //!    work between two counts and sets the tick rate.
-//! 2. Print the next number: store it in the ring at index `counter % 512`, then store
-//!    it in the counter cell. That second store is one instruction. It publishes the
-//!    line and counts it at once, so a checkpoint holds a counter value if and only if
-//!    it also holds the line that announces it.
+//! 2. Print the next number: store it in the table at index `counter % 16384`, then
+//!    store it in the counter cell. That second store is one instruction. It publishes
+//!    the line and counts it at once, so a checkpoint holds a counter value if and only
+//!    if it also holds the line that announces it.
 //! 3. Repeat.
+//!
+//! The table spans 32 pages. One checkpoint interval prints about ten numbers, which
+//! land in one page of the table (two at a page boundary), so a commit changes the
+//! context, the state page and one or two table pages, and leaves the other cells as
+//! they were: that is what makes Milestone 1's commits incremental.
 //!
 //! The task has no access to the serial port. The kernel prints `TICK <value>` for every
 //! published line each time it stops the task (see `machine`), before it commits. Serial
@@ -56,27 +65,33 @@ use crate::arch::gdt::{KERNEL_CODE, KERNEL_DATA};
 use crate::arch::idt::TrapFrame;
 use crate::arch::paging::{self, MapError};
 use crate::mem::{self, VirtAddr};
+pub use crate::region::PAGE_SIZE;
+use crate::region::{
+    CODE_PAGE, FIRST_STACK_PAGE, GUARD_PAGE, MAPPED_PAGE_COUNT, REGION_PAGES, STATE_PAGE,
+    TABLE_PAGE, TABLE_PAGES, TASK_CELLS,
+};
 use crate::trigger::{Arming, ResumePath};
-
-/// Bytes in a page.
-pub const PAGE_SIZE: usize = 4096;
 
 /// Where the task's region starts. The gigabyte above `0xffff_ffff_c000_0000` is used by
 /// neither Limine nor the kernel image; the local APIC page is its first page.
 pub const REGION_BASE: VirtAddr = VirtAddr(0xffff_ffff_d000_0000);
 
-const CODE_PAGE: usize = 0;
-const STATE_PAGE: usize = 1;
-const RING_PAGE: usize = 2;
-const FIRST_STACK_PAGE: usize = 4;
-/// Pages of the region, the unmapped guard page included.
-const REGION_PAGES: usize = 6;
-/// The pages that exist, in ascending order. Page 3 is the guard page.
-const MAPPED_PAGES: [usize; 5] = [CODE_PAGE, STATE_PAGE, RING_PAGE, 4, 5];
+/// The pages that exist, in ascending order: every page of the region but the guard.
+const MAPPED_PAGES: [usize; MAPPED_PAGE_COUNT] = mapped_pages();
+
+const fn mapped_pages() -> [usize; MAPPED_PAGE_COUNT] {
+    let mut pages = [0; MAPPED_PAGE_COUNT];
+    let mut index = 0;
+    while index < MAPPED_PAGE_COUNT {
+        pages[index] = if index < GUARD_PAGE { index } else { index + 1 };
+        index += 1;
+    }
+    pages
+}
 
 const CODE_BASE: u64 = REGION_BASE.0;
 const STATE_BASE: u64 = REGION_BASE.0 + (STATE_PAGE * PAGE_SIZE) as u64;
-const RING_BASE: u64 = REGION_BASE.0 + (RING_PAGE * PAGE_SIZE) as u64;
+const TABLE_BASE: u64 = REGION_BASE.0 + (TABLE_PAGE * PAGE_SIZE) as u64;
 const STACK_BASE: u64 = REGION_BASE.0 + (FIRST_STACK_PAGE * PAGE_SIZE) as u64;
 const STACK_TOP: u64 = REGION_BASE.0 + (REGION_PAGES * PAGE_SIZE) as u64;
 
@@ -84,8 +99,8 @@ const STACK_TOP: u64 = REGION_BASE.0 + (REGION_PAGES * PAGE_SIZE) as u64;
 const COUNTER_OFFSET: usize = 0;
 /// Offset of the work value in the state page.
 const WORK_OFFSET: usize = 8;
-/// Lines the ring holds.
-const RING_LINES: u64 = (PAGE_SIZE / 8) as u64;
+/// Lines the table of past values holds.
+const TABLE_LINES: u64 = (TABLE_PAGES * PAGE_SIZE / 8) as u64;
 /// Rounds of work between two counts: about 1.05 million instructions.
 const WORK_ROUNDS: u32 = 150_000;
 
@@ -96,6 +111,9 @@ pub const RESUME_PATH: ResumePath = ResumePath(16);
 /// Cell id of the register context.
 pub const CONTEXT_CELL: CellId = CellId(0);
 
+/// Cell id of the state page, which holds the counter at offset 0.
+pub const STATE_CELL: CellId = page_cell(STATE_PAGE);
+
 /// `RFLAGS` of a task that has not run yet: interrupts on, and the bit that is always 1.
 const INITIAL_RFLAGS: u64 = 0x202;
 const RFLAGS_ALWAYS_ONE: u64 = 1 << 1;
@@ -104,7 +122,8 @@ const RFLAGS_INTERRUPTS: u64 = 1 << 9;
 /// bits above.
 const RFLAGS_TASK_OWNED: u64 = 0x0cd5;
 
-/// Bytes of an encoded [`TaskContext`]: eighteen little-endian 64-bit registers.
+/// Bytes of the registers in an encoded [`TaskContext`]: eighteen little-endian 64-bit
+/// registers. The cell is a whole page; the bytes after these are zero.
 const CONTEXT_BYTES: usize = 18 * 8;
 
 // The task's code. It is assembled into the kernel image and copied to the code page;
@@ -150,8 +169,8 @@ global_asm!(
     // Prints the number RDI as line RDI - 1 and counts it.
     ".Ltardis_task_print:",
     "    lea rcx, [rdi - 1]",
-    "    and ecx, {ring_mask}",
-    "    mov qword ptr [rbx + rcx * 8 + {ring}], rdi",
+    "    and ecx, {table_mask}",
+    "    mov qword ptr [rbx + rcx * 8 + {table}], rdi",
     "    mov qword ptr [rbx + {counter}], rdi",
     "    ret",
     "tardis_task_image_end:",
@@ -160,8 +179,8 @@ global_asm!(
     counter = const COUNTER_OFFSET,
     work = const WORK_OFFSET,
     rounds = const WORK_ROUNDS,
-    ring_mask = const RING_LINES - 1,
-    ring = const (RING_PAGE - STATE_PAGE) * PAGE_SIZE,
+    table_mask = const TABLE_LINES - 1,
+    table = const (TABLE_PAGE - STATE_PAGE) * PAGE_SIZE,
 );
 
 // The resume path. RDI = the frame to load, RSI = the trigger's arming register, EDX =
@@ -293,6 +312,9 @@ pub enum RestoreError {
         /// The length expected.
         expected_len: usize,
     },
+    /// The page of the saved registers has bytes after the registers that are not zero.
+    #[error("the context page holds bytes after the registers")]
+    ContextPadding,
     /// The saved registers are not a task's.
     #[error("saved context: {0}")]
     Context(#[from] ContextError),
@@ -362,10 +384,10 @@ impl TaskContext {
         Ok(())
     }
 
-    /// The canonical encoding: the registers in the order of the fields, each as eight
-    /// little-endian bytes.
+    /// The canonical encoding, one page: the registers in the order of the fields, each
+    /// as eight little-endian bytes, then zeros to the end of the page.
     fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(CONTEXT_BYTES);
+        let mut bytes = Vec::with_capacity(PAGE_SIZE);
         for value in self
             .registers
             .iter()
@@ -373,12 +395,18 @@ impl TaskContext {
         {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
+        bytes.resize(PAGE_SIZE, 0);
         bytes
     }
 
-    /// Inverse of [`encode`](Self::encode); `None` for any other length.
-    fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != CONTEXT_BYTES {
+    /// Inverse of [`encode`](Self::encode); `None` for any other length, and for a page
+    /// whose bytes after the registers are not all zero.
+    fn decode(page: &[u8]) -> Option<Self> {
+        if page.len() != PAGE_SIZE {
+            return None;
+        }
+        let (bytes, padding) = page.split_at(CONTEXT_BYTES);
+        if padding.iter().any(|&byte| byte != 0) {
             return None;
         }
         let mut words = [0_u64; 18];
@@ -464,7 +492,7 @@ pub unsafe fn load_fresh() -> Result<TaskContext, LoadError> {
 /// [`map_region`] must have returned `Ok`, and the task must not be running.
 #[must_use]
 pub unsafe fn capture(context: &TaskContext) -> Vec<(CellId, Vec<u8>)> {
-    let mut cells = Vec::with_capacity(1 + MAPPED_PAGES.len());
+    let mut cells = Vec::with_capacity(TASK_CELLS);
     cells.push((CONTEXT_CELL, context.encode()));
     for page in MAPPED_PAGES {
         let mut bytes = alloc::vec![0_u8; PAGE_SIZE];
@@ -490,20 +518,15 @@ pub unsafe fn capture(context: &TaskContext) -> Vec<(CellId, Vec<u8>)> {
 ///
 /// [`map_region`] must have returned `Ok`, and the task must not be running.
 pub unsafe fn restore(cells: &[(CellId, Vec<u8>)]) -> Result<TaskContext, RestoreError> {
-    let expected = 1 + MAPPED_PAGES.len();
+    let expected = TASK_CELLS;
     if cells.len() != expected {
         return Err(RestoreError::CellCount {
             found: cells.len(),
             expected,
         });
     }
-    let layout = core::iter::once((CONTEXT_CELL, CONTEXT_BYTES)).chain(
-        MAPPED_PAGES
-            .iter()
-            .map(|page| (page_cell(*page), PAGE_SIZE)),
-    );
-    for (index, ((id, bytes), (expected_id, expected_len))) in cells.iter().zip(layout).enumerate()
-    {
+    for (index, ((id, bytes), expected_id)) in cells.iter().zip(cell_ids()).enumerate() {
+        let expected_len = PAGE_SIZE;
         if *id != expected_id || bytes.len() != expected_len {
             return Err(RestoreError::Cell {
                 index,
@@ -517,15 +540,9 @@ pub unsafe fn restore(cells: &[(CellId, Vec<u8>)]) -> Result<TaskContext, Restor
     let Some(((_, context_bytes), pages)) = cells.split_first() else {
         return Err(RestoreError::CellCount { found: 0, expected });
     };
-    // The length was checked above, so the decoder cannot refuse; if it did, the report
-    // would name the context cell.
-    let context = TaskContext::decode(context_bytes).ok_or(RestoreError::Cell {
-        index: 0,
-        found_id: CONTEXT_CELL,
-        found_len: context_bytes.len(),
-        expected_id: CONTEXT_CELL,
-        expected_len: CONTEXT_BYTES,
-    })?;
+    // The length was checked above, so the decoder refuses only a page whose bytes
+    // after the registers are not zero.
+    let context = TaskContext::decode(context_bytes).ok_or(RestoreError::ContextPadding)?;
     context.validate()?;
     for (page, (_, bytes)) in MAPPED_PAGES.iter().zip(pages) {
         // SAFETY: the page is mapped and the task is stopped (the caller's contract);
@@ -535,6 +552,33 @@ pub unsafe fn restore(cells: &[(CellId, Vec<u8>)]) -> Result<TaskContext, Restor
         }
     }
     Ok(context)
+}
+
+/// The ids of the cells of a checkpoint of the task, strictly ascending: the context,
+/// then every mapped page.
+#[must_use]
+pub fn cell_ids() -> Vec<CellId> {
+    core::iter::once(CONTEXT_CELL)
+        .chain(MAPPED_PAGES.iter().map(|page| page_cell(*page)))
+        .collect()
+}
+
+/// The counter a state page holds: its first eight bytes, little-endian. `None` for a
+/// value shorter than that.
+#[must_use]
+pub fn counter_in_state_page(page: &[u8]) -> Option<Counter> {
+    let bytes = page.get(COUNTER_OFFSET..COUNTER_OFFSET + 8)?;
+    Some(Counter(u64::from_le_bytes(bytes.try_into().ok()?)))
+}
+
+/// The counter the cells of a checkpoint hold: the one in the state cell. `None` when
+/// there is no state cell or it is too short.
+#[must_use]
+pub fn counter_of(cells: &[(CellId, Vec<u8>)]) -> Option<Counter> {
+    cells
+        .iter()
+        .find(|(id, _)| *id == STATE_CELL)
+        .and_then(|(_, page)| counter_in_state_page(page))
 }
 
 /// The task's counter, which is also the number of lines it has printed.
@@ -549,11 +593,11 @@ pub unsafe fn counter() -> Counter {
     Counter(unsafe { cell.read_volatile() })
 }
 
-/// The first line that is still in the ring when `printed` lines have been printed in
+/// The first line that is still in the table when `printed` lines have been printed in
 /// all: older lines have been overwritten.
 #[must_use]
 pub const fn oldest_line(printed: Counter) -> LineIndex {
-    LineIndex(printed.0.saturating_sub(RING_LINES))
+    LineIndex(printed.0.saturating_sub(TABLE_LINES))
 }
 
 /// The number the task printed as line `line`. Meaningful for the lines from
@@ -564,11 +608,11 @@ pub const fn oldest_line(printed: Counter) -> LineIndex {
 /// [`map_region`] must have returned `Ok`, and the task must not be running.
 #[must_use]
 pub unsafe fn line(line: LineIndex) -> Counter {
-    // The remainder is below 512.
+    // The remainder is below the table's 16384 lines.
     #[allow(clippy::cast_possible_truncation)]
-    let slot = (line.0 % RING_LINES) as usize;
-    let cell = (RING_BASE as *const u64).wrapping_add(slot);
-    // SAFETY: the ring page is mapped and `slot` is inside it.
+    let slot = (line.0 % TABLE_LINES) as usize;
+    let cell = (TABLE_BASE as *const u64).wrapping_add(slot);
+    // SAFETY: the table's pages are mapped, contiguous, and `slot` is inside them.
     Counter(unsafe { cell.read_volatile() })
 }
 
@@ -663,12 +707,13 @@ mod tests {
     fn the_encoding_is_eighteen_little_endian_registers_in_field_order() {
         let context = running();
         let bytes = context.encode();
-        assert_eq!(bytes.len(), CONTEXT_BYTES);
+        assert_eq!(bytes.len(), PAGE_SIZE);
+        assert!(bytes[CONTEXT_BYTES..].iter().all(|&byte| byte == 0));
         assert_eq!(bytes[..8], context.registers[0].to_le_bytes());
         assert_eq!(bytes[14 * 8..15 * 8], context.registers[14].to_le_bytes());
         assert_eq!(bytes[15 * 8..16 * 8], context.rip.to_le_bytes());
         assert_eq!(bytes[16 * 8..17 * 8], context.rsp.to_le_bytes());
-        assert_eq!(bytes[17 * 8..], context.rflags.to_le_bytes());
+        assert_eq!(bytes[17 * 8..CONTEXT_BYTES], context.rflags.to_le_bytes());
         assert_eq!(TaskContext::decode(&bytes), Some(context));
         assert_eq!(
             TaskContext::decode(&TaskContext::initial().encode()),
@@ -679,11 +724,21 @@ mod tests {
     #[test]
     fn only_the_exact_length_decodes() {
         let bytes = running().encode();
-        assert_eq!(TaskContext::decode(&bytes[..CONTEXT_BYTES - 1]), None);
+        assert_eq!(TaskContext::decode(&bytes[..PAGE_SIZE - 1]), None);
+        assert_eq!(TaskContext::decode(&bytes[..CONTEXT_BYTES]), None);
         assert_eq!(TaskContext::decode(&[]), None);
         let mut longer = bytes;
         longer.push(0);
         assert_eq!(TaskContext::decode(&longer), None);
+    }
+
+    #[test]
+    fn a_context_page_with_bytes_after_the_registers_does_not_decode() {
+        for offset in [CONTEXT_BYTES, PAGE_SIZE - 1] {
+            let mut page = running().encode();
+            page[offset] = 1;
+            assert_eq!(TaskContext::decode(&page), None, "byte {offset}");
+        }
     }
 
     #[test]
@@ -796,17 +851,20 @@ mod tests {
                 ..
             }) if found_len == PAGE_SIZE - 1
         ));
-        let mut short_context = good;
-        short_context[0].1.truncate(8);
+        let mut short_context = good.clone();
+        short_context[0].1.truncate(CONTEXT_BYTES);
         assert!(matches!(
             restore(&short_context),
             Err(RestoreError::Cell {
                 index: 0,
-                found_len: 8,
-                expected_len: CONTEXT_BYTES,
+                found_len: CONTEXT_BYTES,
+                expected_len: PAGE_SIZE,
                 ..
             })
         ));
+        let mut padded = good;
+        padded[0].1[PAGE_SIZE - 1] = 0xff;
+        assert_eq!(restore(&padded), Err(RestoreError::ContextPadding));
 
         // A context that points outside the region, in an otherwise fitting checkpoint.
         let outside = TaskContext {
@@ -837,9 +895,38 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_keeps_the_last_lines() {
+    fn the_cells_are_the_context_and_every_mapped_page() {
+        let ids = cell_ids();
+        assert_eq!(ids.len(), TASK_CELLS);
+        assert_eq!(ids.len(), 37);
+        assert_eq!(ids[0], CONTEXT_CELL);
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "{ids:?}");
+        assert!(!ids.contains(&page_cell(GUARD_PAGE)));
+        assert!(ids.contains(&STATE_CELL));
+        assert_eq!(MAPPED_PAGES[..3], [CODE_PAGE, STATE_PAGE, TABLE_PAGE]);
+        assert_eq!(MAPPED_PAGES[GUARD_PAGE], FIRST_STACK_PAGE);
+        assert_eq!(MAPPED_PAGES[MAPPED_PAGE_COUNT - 1], REGION_PAGES - 1);
+        assert_eq!(STACK_TOP - STACK_BASE, 2 * PAGE_SIZE as u64);
+    }
+
+    #[test]
+    fn the_counter_is_the_first_word_of_the_state_page() {
+        let mut page = vec![0_u8; PAGE_SIZE];
+        page[..8].copy_from_slice(&1234_u64.to_le_bytes());
+        assert_eq!(counter_in_state_page(&page), Some(Counter(1234)));
+        assert_eq!(counter_in_state_page(&page[..7]), None);
+        let mut cells = cells_of(&running());
+        assert_eq!(counter_of(&cells), Some(Counter(0)));
+        let state = cells.iter_mut().find(|(id, _)| *id == STATE_CELL).unwrap();
+        state.1 = page;
+        assert_eq!(counter_of(&cells), Some(Counter(1234)));
+        assert_eq!(counter_of(&cells[..1]), None);
+    }
+
+    #[test]
+    fn the_table_keeps_the_last_lines() {
         assert_eq!(oldest_line(Counter(0)), LineIndex(0));
-        assert_eq!(oldest_line(Counter(RING_LINES)), LineIndex(0));
-        assert_eq!(oldest_line(Counter(RING_LINES + 3)), LineIndex(3));
+        assert_eq!(oldest_line(Counter(TABLE_LINES)), LineIndex(0));
+        assert_eq!(oldest_line(Counter(TABLE_LINES + 3)), LineIndex(3));
     }
 }

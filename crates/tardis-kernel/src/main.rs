@@ -6,12 +6,16 @@
 //! 2. GDT, TSS, IDT; the legacy interrupt controllers are masked.
 //! 3. Memory layout from Limine, the heap, the framebuffer.
 //! 4. The local APIC, mapped and with its timer masked.
-//! 5. The test knob `opt/tardis/halt_after_epoch` from `fw_cfg`.
-//! 6. virtio-blk, then recovery. Without a valid slot: `NO VALID CHECKPOINT` and a
-//!    `# DISK` line.
+//! 5. The knobs `opt/tardis/halt_after_epoch` and `opt/tardis/resume_epoch` from
+//!    `fw_cfg`.
+//! 6. virtio-blk, the layout of the checkpoint device (two slots, the arena, K, the
+//!    task's cells), then recovery of the named or the newest epoch
+//!    (`storage::recover_and_report`). Without a valid root: `NO VALID CHECKPOINT` and a
+//!    `# DISK` line; a named epoch that is not retained: `NO SUCH EPOCH`.
 //! 7. Optional feature `timer-probe`.
-//! 8. `machine::run`: load the task fresh, or restore it and print `RESUME`; then run it
-//!    and commit it every N steps. The kernel never comes back here.
+//! 8. `machine::run`: load the task fresh, or restore it and print `RESUME`; list the
+//!    retained epochs; then run it and commit it every N steps. The kernel never comes
+//!    back here.
 //!
 //! # Panics
 //!
@@ -22,10 +26,14 @@
 //! - the bootloader does not support the Limine base revision the kernel needs, or did
 //!   not answer the memory-layout requests;
 //! - the local APIC cannot be set up (there would be no checkpoint trigger);
-//! - the virtio-blk device is missing or unusable;
-//! - recovery fails with a device error or an unusable geometry. Starting from epoch 0
-//!   on a device that could not be read would be the silent fresh start the design
-//!   forbids.
+//! - the virtio-blk device is missing or unusable, or shorter than two slots;
+//! - the device's arena is too small for K stores and one delta of the task's cells
+//!   (`tardis_epoch::Layout::new` refuses it);
+//! - the `opt/tardis/resume_epoch` knob is present but unreadable: a boot that named an
+//!   epoch must not be handed the newest one instead;
+//! - recovery fails with a device error, or the slots hold a valid checkpoint that is
+//!   not a root of this kernel's layout. Starting from epoch 0 on a device that could
+//!   not be read would be the silent fresh start the design forbids.
 //!
 //! `machine::run` has panics of its own, listed in its module documentation: a broken
 //! kernel image, a checkpoint that is valid on the device but is not a task of this
@@ -35,11 +43,14 @@
 
 mod boot;
 
+use tardis_epoch::{Layout, Retention};
 use tardis_kernel::arch;
 use tardis_kernel::arch::lapic::{Lapic, LAPIC_VIRT};
 use tardis_kernel::framebuffer::{Rgb, TextRow};
 use tardis_kernel::virtio_blk::VirtioBlk;
-use tardis_kernel::{config, fw_cfg, heap, machine, mem, serial, serial_println, storage, Booted};
+use tardis_kernel::{
+    config, fw_cfg, heap, machine, mem, serial, serial_println, storage, task, Booted,
+};
 use tardis_slot::{BlockDevice, Epoch};
 
 /// The kernel entry point. Limine jumps here in 64-bit mode with interrupts disabled, on
@@ -48,10 +59,12 @@ use tardis_slot::{BlockDevice, Epoch};
 extern "C" fn kmain() -> ! {
     serial::init();
     serial_println!(
-        "# TardisOS kernel {} N={} slot_sectors={}",
+        "# TardisOS kernel {} N={} K={} slot_sectors={} arena_sectors={}",
         env!("CARGO_PKG_VERSION"),
         config::CHECKPOINT_INTERVAL.0,
-        config::SLOT_SECTORS
+        config::RETENTION,
+        config::SLOT_SECTORS,
+        config::ARENA_SECTORS
     );
 
     assert!(
@@ -99,31 +112,39 @@ extern "C" fn kmain() -> ! {
     );
 
     let halt_after_epoch = read_halt_knob();
-
+    let resume_epoch = read_resume_knob();
     let mut device = match VirtioBlk::init() {
         Ok(device) => device,
         Err(error) => panic!("block device: {error}"),
     };
-    let slot_sectors = device.geometry().slot_sectors;
+    let geometry = device.geometry();
     serial_println!(
-        "# DISK virtio-blk at {} io={:#x} features={} capacity={} slot_sectors={}",
+        "# DISK virtio-blk at {} io={:#x} features={} capacity={} slot_sectors={} \
+         arena_sectors={}",
         device.pci_address(),
         device.io_base().0,
         device.offered_features(),
         device.capacity(),
-        slot_sectors
+        geometry.slot_sectors,
+        geometry.arena_sectors
     );
-    if slot_sectors != config::SLOT_SECTORS {
+    if geometry.arena_sectors != config::ARENA_SECTORS {
         serial_println!(
-            "# DISK geometry differs from the build: the device has {} sectors per slot, \
-             slot-sectors.txt says {}; using the device",
-            slot_sectors,
-            config::SLOT_SECTORS
+            "# DISK geometry differs from the build: the device has {} arena sectors, \
+             arena-sectors.txt says {}; using the device",
+            geometry.arena_sectors,
+            config::ARENA_SECTORS
         );
     }
-
-    let recovered = match storage::recover_and_report(&mut device) {
-        Ok(recovered) => recovered,
+    let Some(retention) = Retention::new(config::RETENTION) else {
+        panic!("K=0: build.rs refuses it, so the build and the kernel disagree");
+    };
+    let layout = match Layout::new(geometry, retention, task::cell_ids()) {
+        Ok(layout) => layout,
+        Err(error) => panic!("the checkpoint device does not fit K={retention}: {error}"),
+    };
+    let boot = match storage::recover_and_report(&mut device, &layout, resume_epoch) {
+        Ok(boot) => boot,
         Err(error) => panic!("recovery: {error}"),
     };
     #[allow(unused_mut)]
@@ -131,7 +152,8 @@ extern "C" fn kmain() -> ! {
         lapic,
         halt_after_epoch,
         device,
-        recovered,
+        layout,
+        boot,
         framebuffer,
     };
     #[cfg(feature = "timer-probe")]
@@ -139,6 +161,27 @@ extern "C" fn kmain() -> ! {
     // SAFETY: the end of boot; interrupts have been off since Limine handed over, and
     // the tables, the memory layout and the heap are set up above.
     unsafe { machine::run(booted) }
+}
+
+/// Reads the `resume_epoch` knob and reports it. Without a `fw_cfg` device there is no
+/// knob. A knob that is present but unreadable is a panic: resuming the newest epoch
+/// instead would be a substitute the boot did not ask for.
+fn read_resume_knob() -> Option<Epoch> {
+    match fw_cfg::resume_epoch() {
+        Ok(Some(epoch)) => {
+            serial_println!("# FWCFG {}={epoch}", fw_cfg::RESUME_EPOCH);
+            Some(epoch)
+        }
+        Ok(None) => {
+            serial_println!("# FWCFG {} not set", fw_cfg::RESUME_EPOCH);
+            None
+        }
+        Err(fw_cfg::FwCfgError::NoDevice) => {
+            serial_println!("# FWCFG {} not set: no fw_cfg device", fw_cfg::RESUME_EPOCH);
+            None
+        }
+        Err(error) => panic!("{} is set but unreadable: {error}", fw_cfg::RESUME_EPOCH),
+    }
 }
 
 /// Reads the `halt_after_epoch` knob and reports it. A knob that is present but

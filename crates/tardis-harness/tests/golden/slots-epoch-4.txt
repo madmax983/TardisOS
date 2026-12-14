@@ -1,7 +1,8 @@
 # BLAKE3 digests of the two checkpoint slots after a run from a blank image to
 # HALT at this epoch, for the default checkpoint interval N and the image geometry
-# of crates/tardis-harness/slot-sectors.txt. Written by
+# of crates/tardis-harness/slot-sectors.txt and arena-sectors.txt. The roots in
+# the slots hold the hashes of the arena blocks they refer to. Written by
 #   TARDIS_BLESS_GOLDEN=1 cargo test -p tardis-harness --test qemu determinism::golden
 epoch 4
-slot_a 33882a026a23587c6c5f0637de9f39ef5799ccae244d555dcb35cda7a219a22d
-slot_b 34c60da83091e7e43fac8ad49078fce73de8e236ab005504e0c2a8d167dde79c
+slot_a a4d4a03064275176183129609d90ad716f92198bed9ba48926072d43c7a62639
+slot_b 58bea1b3f7033aa88729a2d03438647288316844044e1cbdfbee0990f5085bfb

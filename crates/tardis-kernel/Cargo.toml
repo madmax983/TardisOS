@@ -34,11 +34,17 @@ timer-probe = []
 
 [dependencies]
 tardis-slot = { workspace = true }
+tardis-epoch = { workspace = true }
 thiserror = { workspace = true }
 # Limine boot protocol structures (requests and responses).
 limine = "0.5.0"
 # Free-list heap over a static region; `tardis-slot` needs `alloc`.
 linked_list_allocator = "0.10.6"
+
+[build-dependencies]
+# `Layout::required_slot_sectors` and `required_arena_sectors` size the checkpoint disk
+# for K and the task's cells; `build.rs` checks the shared geometry files against them.
+tardis-epoch = { workspace = true }
 
 [lints]
 workspace = true

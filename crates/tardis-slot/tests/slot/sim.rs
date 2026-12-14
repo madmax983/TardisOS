@@ -4,6 +4,9 @@
 //! buffered write independently: kept, dropped, torn at a byte offset, torn over a
 //! window of bytes, mixed byte by byte with the old contents, or replaced by garbage. That is the crash model of `tardis_slot::axioms`: only sectors with a
 //! write in flight can change, and each ends up old, new or damaged.
+//!
+//! The device is two slots and then an arena of `arena_sectors` sectors, which may be
+//! empty. The crash model covers the arena like any other sector.
 
 use tardis_slot::{BlockDevice, DevError, Geometry, Lba, SlotId};
 
@@ -59,6 +62,7 @@ pub enum Fault {
 #[derive(Clone, Debug)]
 pub struct SimDevice {
     slot_sectors: u64,
+    arena_sectors: u64,
     persisted: Vec<u8>,
     pending: Vec<(u64, Sector)>,
     ops: Vec<Op>,
@@ -92,20 +96,33 @@ fn sector_range(lba: u64) -> std::ops::Range<usize> {
 }
 
 impl SimDevice {
-    /// A device of two slots of `slot_sectors` sectors, all zero.
+    /// A device of two slots of `slot_sectors` sectors and no arena, all zero.
     pub fn blank(slot_sectors: u64) -> Self {
-        let bytes = usize::try_from(slot_sectors).unwrap() * 2 * SECTOR;
-        Self::from_image(slot_sectors, vec![0; bytes])
+        Self::blank_with_arena(slot_sectors, 0)
     }
 
-    /// A device whose durable contents are `image`.
+    /// A device of two slots of `slot_sectors` sectors and an arena of `arena_sectors`
+    /// sectors, all zero.
+    pub fn blank_with_arena(slot_sectors: u64, arena_sectors: u64) -> Self {
+        let bytes = usize::try_from(slot_sectors * 2 + arena_sectors).unwrap() * SECTOR;
+        Self::from_image_with_arena(slot_sectors, arena_sectors, vec![0; bytes])
+    }
+
+    /// A device of two slots and no arena whose durable contents are `image`.
     pub fn from_image(slot_sectors: u64, image: Vec<u8>) -> Self {
+        Self::from_image_with_arena(slot_sectors, 0, image)
+    }
+
+    /// A device of two slots and an arena of `arena_sectors` sectors whose durable
+    /// contents are `image`.
+    pub fn from_image_with_arena(slot_sectors: u64, arena_sectors: u64, image: Vec<u8>) -> Self {
         assert_eq!(
             image.len(),
-            usize::try_from(slot_sectors).unwrap() * 2 * SECTOR
+            usize::try_from(slot_sectors * 2 + arena_sectors).unwrap() * SECTOR
         );
         Self {
             slot_sectors,
+            arena_sectors,
             persisted: image,
             pending: Vec::new(),
             ops: Vec::new(),
@@ -119,9 +136,20 @@ impl SimDevice {
         }
     }
 
-    /// Sectors on the device.
+    /// Sectors on the device: both slots and the arena.
     pub const fn sectors(&self) -> u64 {
+        self.slot_sectors * 2 + self.arena_sectors
+    }
+
+    /// The first LBA of the arena, right after slot B.
+    pub const fn arena_start(&self) -> u64 {
         self.slot_sectors * 2
+    }
+
+    /// The durable contents of the arena.
+    pub fn arena_image(&self) -> &[u8] {
+        let start = usize::try_from(self.arena_start()).unwrap() * SECTOR;
+        &self.persisted[start..]
     }
 
     /// Bytes in one slot.
@@ -137,7 +165,7 @@ impl SimDevice {
         }
     }
 
-    /// The slot an LBA belongs to.
+    /// The slot an LBA belongs to. Only meaningful for an LBA in a slot.
     pub const fn slot_of(&self, lba: u64) -> SlotId {
         if lba < self.slot_sectors {
             SlotId::A
@@ -259,7 +287,7 @@ impl SimDevice {
                 Fate::Garbage(seed) => old.copy_from_slice(&garbage(seed)),
             }
         }
-        Self::from_image(self.slot_sectors, self.persisted)
+        Self::from_image_with_arena(self.slot_sectors, self.arena_sectors, self.persisted)
     }
 
     /// A clean power cycle: nothing may be pending.
@@ -340,6 +368,7 @@ impl BlockDevice for SimDevice {
     fn geometry(&self) -> Geometry {
         Geometry {
             slot_sectors: self.slot_sectors,
+            arena_sectors: self.arena_sectors,
         }
     }
 

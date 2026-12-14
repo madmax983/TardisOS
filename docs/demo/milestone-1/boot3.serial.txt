@@ -1,0 +1,73 @@
+# TardisOS kernel 0.1.0 N=10000000 K=8 slot_sectors=256 arena_sectors=2664
+# FRAMEBUFFER 1280x800 32 bpp
+# LAPIC mapped at 0xffffffffc0000000, timer one-shot, divide by 1
+# FWCFG opt/tardis/halt_after_epoch not set
+# FWCFG opt/tardis/resume_epoch=15
+# DISK virtio-blk at 00:03.0 io=0xc000 features=0x79006e54 capacity=3176 slot_sectors=256 arena_sectors=2664
+RESUME 15 142
+# RESUMED epoch 15 (parent 14) of 8 retained, the newest 22: 37 cells, rip=0xffffffffd000004d rsp=0xffffffffd0024ff0
+RETAIN 15 14 142
+RETAIN 16 15 152
+RETAIN 17 16 161
+RETAIN 18 17 171
+RETAIN 19 18 180
+RETAIN 20 19 190
+RETAIN 21 20 199
+RETAIN 22 21 209
+# TASK resumes at epoch 15, counter 142; a checkpoint every 10000000 steps, the next is epoch 23
+TICK 143
+TICK 144
+TICK 145
+TICK 146
+TICK 147
+TICK 148
+TICK 149
+TICK 150
+TICK 151
+TICK 152
+COMMIT 23 152
+# DELTA epoch 23 parent 15: 3 of 37 cells written
+TICK 153
+TICK 154
+TICK 155
+TICK 156
+TICK 157
+TICK 158
+TICK 159
+TICK 160
+TICK 161
+COMMIT 24 161
+# DELTA epoch 24 parent 23: 3 of 37 cells written
+TICK 162
+TICK 163
+TICK 164
+TICK 165
+TICK 166
+TICK 167
+TICK 168
+TICK 169
+TICK 170
+TICK 171
+COMMIT 25 171
+# DELTA epoch 25 parent 24: 3 of 37 cells written
+TICK 172
+TICK 173
+TICK 174
+TICK 175
+TICK 176
+TICK 177
+TICK 178
+TICK 179
+TICK 180
+COMMIT 26 180
+# DELTA epoch 26 parent 25: 3 of 37 cells written
+TICK 181
+TICK 182
+TICK 183
+TICK 184
+TICK 185
+TICK 186
+TICK 187
+TICK 188
+TICK 189
+TICK 190

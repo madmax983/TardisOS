@@ -638,6 +638,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tardis-epoch"
+version = "0.1.0"
+dependencies = [
+ "iai-callgrind",
+ "proptest",
+ "tardis-slot",
+ "vstd",
+]
+
+[[package]]
 name = "tardis-harness"
 version = "0.1.0"
 dependencies = [
@@ -645,6 +655,7 @@ dependencies = [
  "blake3",
  "proptest",
  "serde_json",
+ "tardis-epoch",
  "tardis-slot",
  "tempfile",
  "thiserror",
@@ -657,6 +668,7 @@ version = "0.1.0"
 dependencies = [
  "limine",
  "linked_list_allocator",
+ "tardis-epoch",
  "tardis-slot",
  "thiserror",
 ]

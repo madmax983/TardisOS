@@ -31,8 +31,8 @@ use crate::refine::{
     lemma_header_write, lemma_payload_flushed, lemma_payload_starts, lemma_payload_write,
     lemma_quiescent_commit_result, lemma_quiescent_images, lemma_slot_header,
     lemma_trace_is_crash_safe, lemma_trace_prepend, lemma_trace_push,
-    lemma_unchosen_valid_target_is_harmless, payload_in_place, phase_done, phase_header,
-    phase_payload, sectors_for, slot_base, write_step,
+    lemma_unchosen_valid_target_is_harmless, outside_target, payload_in_place, phase_done,
+    phase_header, phase_payload, sectors_for, slot_base, write_step,
 };
 use crate::types::{CheckpointImage, Epoch, Geometry, Lba, SlotId};
 
@@ -321,12 +321,12 @@ fn sector_chunk(enc: &[u8], j: usize) -> (out: [u8; 512])
     out
 }
 
-/// What the commit knows about the contents it wrote: the other slot reads as it was
-/// persisted before the commit, and sectors `1..written` of the target read as the
-/// chunks of `enc`.
+/// What the commit knows about the contents it wrote: every sector outside the target
+/// (the other slot and the arena) reads as it was persisted before the commit, and
+/// sectors `1..written` of the target read as the chunks of `enc`.
 spec fn wrote(s0: DevState, s: DevState, t: Which, enc: Seq<u8>, written: nat) -> bool {
     &&& forall|lba: nat|
-        in_slot(s0.slot_sectors, other(t), lba) ==> #[trigger] sector(s.current, lba) == sector(
+        outside_target(s0, t, lba) ==> #[trigger] sector(s.current, lba) == sector(
             s0.persisted,
             lba,
         )
@@ -343,6 +343,7 @@ fn write_one<D: BlockDevice>(dev: &mut D, lba: Lba, data: &[u8; 512]) -> (r: Res
     ensures
         final(dev).view().wf(),
         final(dev).view().slot_sectors == old(dev).view().slot_sectors,
+        final(dev).view().arena_sectors == old(dev).view().arena_sectors,
         final(dev).view().persisted == old(dev).view().persisted,
         final(dev).view().pending == old(dev).view().pending.push((lba.0 as nat, data@)),
         device_step(old(dev).view(), final(dev).view()),
@@ -443,6 +444,8 @@ fn plan_commit<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r: Resul
     ensures
         final(dev).view() == old(dev).view(),
         r matches Ok(plan) ==> plan_ok(plan, after_flush(old(dev).view()), next@) && next.wf(),
+        r matches Err(e) ==> (e is TooLarge ==> encode(next@).len() > old(dev).view().slot_sectors
+            * 512),
 {
     let ghost s0 = after_flush(dev.view());
     let ghost ss = s0.slot_sectors;
@@ -633,6 +636,7 @@ fn write_payload<D: BlockDevice>(
             j <= total || total == 0,
             dev.view().wf(),
             dev.view().slot_sectors == ss,
+            dev.view().arena_sectors == s0.arena_sectors,
             dev.view().persisted == quiet.persisted,
             phase_payload(s0, dev.view(), t),
             commit_trace_so_far(trace, s0, dev.view(), t, next),
@@ -651,6 +655,24 @@ fn write_payload<D: BlockDevice>(
         if let Err(e) = written {
             return (Err(e), Ghost(trace));
         }
+        assert(wrote(s0, dev.view(), t, plan.enc@, (j + 1) as nat)) by {
+            assert(in_slot(ss, t, (base + j) as nat));
+            assert forall|lba: nat| outside_target(s0, t, lba) implies #[trigger] sector(
+                dev.view().current,
+                lba,
+            ) == sector(s0.persisted, lba) by {
+                assert(lba < pre.sectors() && lba != base + j);
+                assert(sector(pre.current, lba) == sector(s0.persisted, lba));
+            }
+            assert forall|i: nat| 1 <= i < j + 1 implies #[trigger] sector(
+                dev.view().current,
+                slot_base(ss, t) + i,
+            ) == chunk(plan.enc@, i) by {
+                if i < j {
+                    assert(sector(pre.current, slot_base(ss, t) + i) == chunk(plan.enc@, i));
+                }
+            }
+        };
         j += 1;
     }
     let ghost pre = dev.view();
@@ -797,6 +819,8 @@ pub fn commit_traced<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r:
             ),
         r.0 is Ok ==> next.wf(),
         r.0 matches Err(e) ==> !(e is Device) ==> final(dev).view() == old(dev).view(),
+        r.0 matches Err(e) ==> (e is TooLarge ==> encode(next@).len() > old(dev).view().slot_sectors
+            * 512),
 {
     let ghost called = dev.view();
     let ghost untouched = seq![called];
@@ -863,7 +887,9 @@ pub fn commit_traced<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r:
 /// 7. Write the header sector of the target, over zeros. This is the commit point.
 /// 8. Flush. Only then return `Ok`, which is the acknowledgement.
 ///
-/// The slot recovery would choose is never written. Wherever a crash stops the commit,
+/// The slot recovery would choose is never written, and neither is any sector of the
+/// arena after the slots: a crash anywhere in the commit finds the arena as it was
+/// persisted after step 2, and on return no write is pending to it. Wherever a crash stops the commit,
 /// and whatever it returns, the next [`recover_exec`] returns the checkpoint it would
 /// have returned after step 2 or exactly `next`, with or without a reboot in between.
 /// After `Ok`, it returns `next`.
@@ -909,6 +935,8 @@ pub fn commit_exec<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r: R
         ),
         r is Ok ==> next.wf(),
         r matches Err(e) ==> !(e is Device) ==> final(dev).view() == old(dev).view(),
+        r matches Err(e) ==> (e is TooLarge ==> encode(next@).len() > old(dev).view().slot_sectors
+            * 512),
 {
     commit_traced(dev, next).0
 }

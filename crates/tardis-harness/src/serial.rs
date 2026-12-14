@@ -9,6 +9,8 @@
 //! | `COMMIT <epoch> <counter>` | [`SerialEvent::Commit`], printed only after the last flush of the commit returned |
 //! | `RESUME <epoch> <counter>` | [`SerialEvent::Resume`], at boot |
 //! | `NO VALID CHECKPOINT` | [`SerialEvent::NoValidCheckpoint`], at boot |
+//! | `NO SUCH EPOCH <epoch>` | [`SerialEvent::NoSuchEpoch`], at boot, when the boot named an epoch that is not retained |
+//! | `RETAIN <epoch> <parent> <counter>` | [`SerialEvent::Retain`], after the boot report, one per retained epoch, oldest first |
 //! | `HALT <epoch>` | [`SerialEvent::Halt`], before a clean stop |
 //! | `# <text>` | [`SerialEvent::Diagnostic`] |
 //!
@@ -49,8 +51,22 @@ pub enum SerialEvent {
         /// The counter value the recovered checkpoint holds.
         counter: Counter,
     },
-    /// `NO VALID CHECKPOINT`: neither slot held a valid checkpoint at boot.
+    /// `NO VALID CHECKPOINT`: neither slot held a valid checkpoint at boot, or no
+    /// retained epoch read back whole.
     NoValidCheckpoint,
+    /// `NO SUCH EPOCH <epoch>`: the boot named an epoch the device does not retain.
+    /// Nothing is resumed; the `RETAIN` lines and `HALT <newest>` follow.
+    NoSuchEpoch(Epoch),
+    /// `RETAIN <epoch> <parent> <counter>`: an epoch the device retains, listed after
+    /// the boot report.
+    Retain {
+        /// The retained epoch.
+        epoch: Epoch,
+        /// The epoch its store was derived from; 0 for a first commit.
+        parent: Epoch,
+        /// The counter its `COMMIT` line announced.
+        counter: Counter,
+    },
     /// `HALT <epoch>`: the kernel stops cleanly after acknowledging this epoch.
     Halt(Epoch),
     /// `# <text>`: a diagnostic line. The text excludes the `# ` prefix.
@@ -66,8 +82,11 @@ pub enum EventKind {
     Tick,
     /// [`SerialEvent::Commit`].
     Commit,
-    /// The report at boot: [`SerialEvent::Resume`] or [`SerialEvent::NoValidCheckpoint`].
+    /// The report at boot: [`SerialEvent::Resume`], [`SerialEvent::NoValidCheckpoint`] or
+    /// [`SerialEvent::NoSuchEpoch`].
     BootReport,
+    /// [`SerialEvent::Retain`].
+    Retain,
     /// [`SerialEvent::Halt`].
     Halt,
     /// [`SerialEvent::Diagnostic`].
@@ -83,7 +102,10 @@ impl SerialEvent {
         match self {
             Self::Tick(_) => EventKind::Tick,
             Self::Commit { .. } => EventKind::Commit,
-            Self::Resume { .. } | Self::NoValidCheckpoint => EventKind::BootReport,
+            Self::Resume { .. } | Self::NoValidCheckpoint | Self::NoSuchEpoch(_) => {
+                EventKind::BootReport
+            }
+            Self::Retain { .. } => EventKind::Retain,
             Self::Halt(_) => EventKind::Halt,
             Self::Diagnostic(_) => EventKind::Diagnostic,
             Self::Garbage(_) => EventKind::Garbage,
@@ -93,7 +115,10 @@ impl SerialEvent {
     /// Whether this is the report the kernel prints once at boot.
     #[must_use]
     pub const fn is_boot_report(&self) -> bool {
-        matches!(self, Self::Resume { .. } | Self::NoValidCheckpoint)
+        matches!(
+            self,
+            Self::Resume { .. } | Self::NoValidCheckpoint | Self::NoSuchEpoch(_)
+        )
     }
 }
 
@@ -107,6 +132,12 @@ impl fmt::Display for SerialEvent {
             Self::Commit { epoch, counter } => write!(f, "COMMIT {epoch} {counter}"),
             Self::Resume { epoch, counter } => write!(f, "RESUME {epoch} {counter}"),
             Self::NoValidCheckpoint => f.write_str("NO VALID CHECKPOINT"),
+            Self::NoSuchEpoch(epoch) => write!(f, "NO SUCH EPOCH {epoch}"),
+            Self::Retain {
+                epoch,
+                parent,
+                counter,
+            } => write!(f, "RETAIN {epoch} {parent} {counter}"),
             Self::Halt(epoch) => write!(f, "HALT {epoch}"),
             Self::Diagnostic(text) => write!(f, "# {text}"),
             Self::Garbage(bytes) => f.write_str(&String::from_utf8_lossy(bytes)),
@@ -154,6 +185,14 @@ pub fn parse_line(line: &[u8]) -> SerialEvent {
         } else if let Some(rest) = text.strip_prefix("RESUME ") {
             parse_numbers(rest).map(|[epoch, counter]| SerialEvent::Resume {
                 epoch: Epoch(epoch),
+                counter: Counter(counter),
+            })
+        } else if let Some(rest) = text.strip_prefix("NO SUCH EPOCH ") {
+            parse_numbers(rest).map(|[epoch]| SerialEvent::NoSuchEpoch(Epoch(epoch)))
+        } else if let Some(rest) = text.strip_prefix("RETAIN ") {
+            parse_numbers(rest).map(|[epoch, parent, counter]| SerialEvent::Retain {
+                epoch: Epoch(epoch),
+                parent: Epoch(parent),
                 counter: Counter(counter),
             })
         } else if let Some(rest) = text.strip_prefix("HALT ") {
@@ -251,6 +290,18 @@ mod tests {
         );
         assert_eq!(parse_line(b"HALT 7"), SerialEvent::Halt(Epoch(7)));
         assert_eq!(
+            parse_line(b"NO SUCH EPOCH 2"),
+            SerialEvent::NoSuchEpoch(Epoch(2))
+        );
+        assert_eq!(
+            parse_line(b"RETAIN 12 6 66"),
+            SerialEvent::Retain {
+                epoch: Epoch(12),
+                parent: Epoch(6),
+                counter: Counter(66),
+            }
+        );
+        assert_eq!(
             parse_line(b"# device looked blank"),
             SerialEvent::Diagnostic("device looked blank".to_owned())
         );
@@ -291,6 +342,12 @@ mod tests {
             "HALT 1 2",
             "NO VALID CHECKPOINT ",
             "NO VALID",
+            "NO SUCH EPOCH",
+            "NO SUCH EPOCH 1 2",
+            "NO SUCH EPOCH 01",
+            "RETAIN 3 2",
+            "RETAIN 3 2 1 0",
+            "RETAIN 3  2 1",
             "#",
             "#no space",
             "K 91",
@@ -309,6 +366,18 @@ mod tests {
         assert_eq!(commit(1, 2).kind(), EventKind::Commit);
         assert_eq!(resume(1, 2).kind(), EventKind::BootReport);
         assert_eq!(SerialEvent::NoValidCheckpoint.kind(), EventKind::BootReport);
+        assert_eq!(
+            SerialEvent::NoSuchEpoch(Epoch(3)).kind(),
+            EventKind::BootReport
+        );
+        let retain = SerialEvent::Retain {
+            epoch: Epoch(3),
+            parent: Epoch(2),
+            counter: Counter(9),
+        };
+        assert_eq!(retain.kind(), EventKind::Retain);
+        assert!(!retain.is_boot_report());
+        assert!(SerialEvent::NoSuchEpoch(Epoch(3)).is_boot_report());
         assert_eq!(SerialEvent::Halt(Epoch(1)).kind(), EventKind::Halt);
         assert_eq!(
             SerialEvent::Diagnostic(String::new()).kind(),
@@ -365,6 +434,12 @@ mod tests {
             (any::<u64>(), any::<u64>()).prop_map(|(e, c)| commit(e, c)),
             (any::<u64>(), any::<u64>()).prop_map(|(e, c)| resume(e, c)),
             Just(SerialEvent::NoValidCheckpoint),
+            any::<u64>().prop_map(|e| SerialEvent::NoSuchEpoch(Epoch(e))),
+            (any::<u64>(), any::<u64>(), any::<u64>()).prop_map(|(e, p, c)| SerialEvent::Retain {
+                epoch: Epoch(e),
+                parent: Epoch(p),
+                counter: Counter(c),
+            }),
             any::<u64>().prop_map(|e| SerialEvent::Halt(Epoch(e))),
             "[ -~]{0,40}".prop_map(SerialEvent::Diagnostic),
         ]

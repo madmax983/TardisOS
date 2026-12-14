@@ -234,12 +234,14 @@ fn recovery_right_after_a_failed_commit_sees_the_old_checkpoint_or_the_new_one()
 /// writes are discarded. Sized devices this large cannot be allocated.
 struct ClaimedGeometry {
     slot_sectors: u64,
+    arena_sectors: u64,
 }
 
 impl BlockDevice for ClaimedGeometry {
     fn geometry(&self) -> Geometry {
         Geometry {
             slot_sectors: self.slot_sectors,
+            arena_sectors: self.arena_sectors,
         }
     }
 
@@ -266,8 +268,14 @@ impl BlockDevice for ClaimedGeometry {
 fn a_geometry_that_does_not_fit_is_refused_not_overflowed() {
     let largest = u64::MAX / 1024;
     for slot_sectors in [0, largest + 1, 1 << 55, u64::MAX] {
-        let mut dev = ClaimedGeometry { slot_sectors };
-        let refused = SlotError::BadGeometry(Geometry { slot_sectors });
+        let mut dev = ClaimedGeometry {
+            slot_sectors,
+            arena_sectors: 0,
+        };
+        let refused = SlotError::BadGeometry(Geometry {
+            slot_sectors,
+            arena_sectors: 0,
+        });
         assert_eq!(recover_exec(&mut dev), Err(refused), "{slot_sectors:#x}");
         assert_eq!(
             commit_exec(&mut dev, &image_of(1, &[])),
@@ -278,12 +286,26 @@ fn a_geometry_that_does_not_fit_is_refused_not_overflowed() {
     }
 
     for slot_sectors in [1, largest] {
-        let mut dev = ClaimedGeometry { slot_sectors };
+        let mut dev = ClaimedGeometry {
+            slot_sectors,
+            arena_sectors: 0,
+        };
         assert_eq!(recover_exec(&mut dev), Ok(None), "{slot_sectors:#x}");
         assert_eq!(
             commit_exec(&mut dev, &image_of(1, &[])),
             Ok(()),
             "{slot_sectors:#x}"
         );
+    }
+
+    // The slot code does no arithmetic with the arena length, so even an arena that
+    // could not be addressed does not overflow it.
+    for arena_sectors in [1, u64::MAX] {
+        let mut dev = ClaimedGeometry {
+            slot_sectors: 1,
+            arena_sectors,
+        };
+        assert_eq!(recover_exec(&mut dev), Ok(None), "{arena_sectors:#x}");
+        assert_eq!(commit_exec(&mut dev, &image_of(1, &[])), Ok(()));
     }
 }

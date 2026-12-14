@@ -1,46 +1,49 @@
 //! The checkpointed machine: start or resume the task, and commit it every N steps.
 //!
-//! [`run`] takes over from the boot path. It loads the task, from the recovered
-//! checkpoint or fresh, prints `RESUME` for the former, and enters it. From then on the
-//! kernel runs only in the trigger's interrupt handler:
+//! [`run`] takes over from the boot path. It loads the task, from the recovered epoch or
+//! fresh, prints `RESUME` for the former, lists the retained epochs (`RETAIN` lines),
+//! and enters it. A boot that named an epoch it cannot resume lists them and halts
+//! instead. From then on the kernel runs only in the trigger's interrupt handler:
 //!
 //! 1. Acknowledge the trigger. It is one-shot, so nothing counts during the commit.
 //! 2. Take the task's register context from the interrupt frame.
 //! 3. Print a `TICK` line for every line the task published since the last stop.
-//! 4. Build the checkpoint image: the context cell and the task's pages, stamped with
-//!    the next epoch.
-//! 5. `tardis_slot::commit_exec` through the virtio-blk device.
+//! 4. Capture the store: the context page and the task's pages.
+//! 5. `tardis_epoch::commit_epoch` through the virtio-blk device, against the RAM copy
+//!    of the store the task was last resumed from or committed (`Machine::base`). It
+//!    writes only the cells whose bytes differ, then commits the new root.
 //! 6. Only if that returned `Ok`: print `COMMIT <epoch> <counter>`, update the screen,
 //!    and honour the `halt_after_epoch` knob: halt if the epoch is the knob's or later.
 //! 7. Arm the trigger and resume the task, through `task::enter`.
 //!
 //! # What may influence a checkpoint
 //!
-//! The image is a function of the task's pages and registers and of the epoch, nothing
-//! else. The task's pages are written by the task alone (the trigger's interrupt runs on
-//! a stack of its own), and the task runs exactly N instructions between two stops.
-//! Serial output, the screen, the block device and the test knob are touched only while
-//! the task is stopped and the trigger is idle, so however long they take, the task does
-//! not see it.
+//! The store is a function of the task's pages and registers, nothing else; the root is
+//! a function of the root on the device, the epoch resumed from, its store and the new
+//! store (invariant J6 of the design). The task's pages are written by the task alone
+//! (the trigger's interrupt runs on a stack of its own), and the task runs exactly N
+//! instructions between two stops. Serial output, the screen, the block device and the
+//! knobs are touched only while the task is stopped and the trigger is idle, so however
+//! long they take, the task does not see it. The `resume_epoch` knob picks the store the
+//! task resumes from, and so the parent of the next commit; that is its only effect.
 //!
 //! # A failed commit
 //!
-//! When `commit_exec` returns an error the kernel prints `# COMMIT FAILED` with the
-//! epoch and the reason, does not print `COMMIT`, and resumes the task. Work since the
-//! last acknowledged commit stays at risk for as long as commits fail, and every failure
-//! is reported.
+//! When `commit_epoch` returns an error the kernel prints `# COMMIT FAILED` with the
+//! epoch it planned and the reason, does not print `COMMIT`, and resumes the task. Work
+//! since the last acknowledged commit stays at risk for as long as commits fail, and
+//! every failure is reported.
 //!
-//! A failed commit may still have put its checkpoint on the device: when the header
-//! write went through and only the final flush failed, the device reads back the new
-//! epoch, which was never acknowledged. `commit_exec` refuses an epoch that is not later
-//! than the one the device holds, so asking for the same epoch again would fail at every
-//! later stop. The kernel therefore keeps two things apart: the epoch it last
-//! acknowledged, and the epoch to ask for. After a failed commit the next stop reads the
-//! device with `recover_exec` and asks for the epoch after the later of the two. `COMMIT`
-//! epochs then skip the unacknowledged one; they count up by one otherwise. The
-//! unacknowledged checkpoint is never reported as acknowledged; the first flush of the
-//! next `commit_exec` makes it durable before anything is written, and a reboot before
-//! that may resume from it or from the acknowledged one.
+//! A failed commit may still have put its root on the device: when the header write went
+//! through and only the final flush failed, the device reads back the new epoch, which
+//! was never acknowledged. `commit_epoch` reads the root back and flushes before it plans,
+//! so the next commit is planned on what the device holds and gets the epoch after it.
+//! The kernel reads the device too after a failure (`Machine::planned_epoch`), so that
+//! the epoch it reports is the one the commit will get, and says so with a `# DEVICE`
+//! line when an unacknowledged epoch is there. `COMMIT` epochs then skip the
+//! unacknowledged one; they count up by one otherwise. The base the next commit compares
+//! with stays the store last acknowledged (or resumed): it is what `commit_epoch` left
+//! unchanged on the error.
 //!
 //! # Panics
 //!
@@ -51,14 +54,17 @@
 //!   kernel image is broken.
 //! - The checkpoint interval does not fit the trigger: `build.rs` refuses such a build,
 //!   so this means the two disagree.
-//! - Recovery returned a checkpoint that is valid on the device but is not a task of
-//!   this kernel's layout (another cell layout, or a context that points outside the
-//!   region). Starting fresh would overwrite it; resuming it is impossible.
+//! - Recovery returned an epoch that reads back whole but is not a task of this
+//!   kernel's layout (a context that points outside the region, or bytes after the
+//!   registers in the context page). Starting fresh would overwrite it; resuming it is
+//!   impossible.
+//! - Listing the retained epochs failed with a device error.
 //! - The trigger's interrupt arrived while something other than the task was running,
 //!   or before [`run`] installed the machine: a kernel bug.
 use alloc::vec::Vec;
 
-use tardis_slot::{CheckpointImage, Epoch, SlotError};
+use tardis_epoch::{commit_epoch, read_root, EpochError, Layout, RootImage, Snapshot};
+use tardis_slot::Epoch;
 
 use crate::arch::gdt::TRIGGER_IST;
 use crate::arch::idt::{self, TrapFrame};
@@ -66,6 +72,7 @@ use crate::cell::BootCell;
 use crate::config::CHECKPOINT_INTERVAL;
 use crate::debug_exit::{self, ExitCode};
 use crate::framebuffer::{Framebuffer, TextRow};
+use crate::storage::{self, Boot};
 use crate::task::{self, Counter, LineIndex, TaskContext};
 use crate::trigger::{Arming, LapicTrigger, StepTrigger};
 use crate::virtio_blk::VirtioBlk;
@@ -76,18 +83,27 @@ pub const EPOCH_ROW: TextRow = TextRow(2);
 /// Screen row of the counter.
 pub const COUNTER_ROW: TextRow = TextRow(3);
 
-/// Everything the trigger's handler needs. Kernel state: none of it enters a checkpoint.
+/// Everything the trigger's handler needs. Kernel state: none of it enters a checkpoint
+/// except `base`, the store the next commit compares with.
 struct Machine {
     device: VirtioBlk,
+    layout: Layout,
     trigger: LapicTrigger,
     /// The arming for one interval, computed once.
     arming: Arming,
     framebuffer: Option<Framebuffer>,
     halt_after_epoch: Option<Epoch>,
-    /// The epoch of the last checkpoint known to be durable: recovered or acknowledged.
+    /// The store of the epoch the task was resumed from or last committed: the RAM copy
+    /// of the parent store that `commit_epoch` compares the next store with.
+    base: Snapshot,
+    /// The epoch of the task's state as last resumed or acknowledged; 0 for a fresh
+    /// start. Shown on the screen.
     epoch: Epoch,
-    /// Whether a commit failed since that checkpoint. The device may then hold a later
-    /// epoch that was never acknowledged, and must be read before the next commit.
+    /// The newest epoch known to be on the device: the newest retained one at boot, or
+    /// the last acknowledged. A failed commit may leave a newer one, which is why
+    /// `commit_failed` makes the next stop read the device.
+    newest: Epoch,
+    /// Whether a commit failed since the last acknowledged one.
     commit_failed: bool,
     /// Lines of the task printed on the serial port so far.
     printed: Counter,
@@ -109,8 +125,9 @@ pub unsafe fn run(booted: Booted) -> ! {
     let Booted {
         lapic,
         halt_after_epoch,
-        device,
-        recovered,
+        mut device,
+        layout,
+        boot,
         framebuffer,
     } = booted;
 
@@ -124,46 +141,65 @@ pub unsafe fn run(booted: Booted) -> ! {
         Err(error) => panic!("checkpoint trigger: {error}"),
     };
 
-    let (epoch, context) = match recovered {
-        Some((slot, image)) => {
+    let (root, start) = match boot {
+        Boot::Refused { root } => {
+            list_retained(&mut device, &layout, &root);
+            let newest = root.newest();
+            serial_println!("HALT {newest}");
+            debug_exit::exit(ExitCode::SUCCESS);
+        }
+        Boot::Resume { root, snapshot } => {
             // SAFETY: the region is mapped and the task is not running yet.
-            let context = match unsafe { task::restore(&image.cells) } {
+            let context = match unsafe { task::restore(snapshot.cells()) } {
                 Ok(context) => context,
                 Err(error) => panic!(
-                    "the checkpoint of epoch {} in slot {slot:?} is valid on the device but is \
-                     not a task of this kernel: {error}",
-                    image.epoch
+                    "epoch {} reads back whole but is not a task of this kernel: {error}",
+                    snapshot.epoch()
                 ),
             };
             // SAFETY: as above.
             let counter = unsafe { task::counter() };
-            serial_println!("RESUME {} {counter}", image.epoch);
+            let epoch = snapshot.epoch();
+            serial_println!("RESUME {epoch} {counter}");
+            let parent = root.entry(epoch).map_or(Epoch(0), |entry| entry.parent);
             serial_println!(
-                "# RESUMED from slot {slot:?}: {} cells, rip={:#x} rsp={:#x}",
-                image.cells.len(),
+                "# RESUMED epoch {epoch} (parent {parent}) of {} retained, the newest {}: {} \
+                 cells, rip={:#x} rsp={:#x}",
+                root.entries().len(),
+                root.newest(),
+                snapshot.cells().len(),
                 context.rip,
                 context.rsp
             );
-            (image.epoch, context)
+            (Some(root), (epoch, snapshot, context))
         }
-        None => {
+        Boot::Fresh { root } => {
             // SAFETY: the region is mapped and the task is not running yet.
             match unsafe { task::load_fresh() } {
-                Ok(context) => (Epoch(0), context),
+                Ok(context) => (root, (Epoch(0), Snapshot::blank(), context)),
                 Err(error) => panic!("task: {error}"),
             }
         }
     };
+    let (epoch, base, context) = start;
+    let newest = root.as_ref().map_or(Epoch(0), RootImage::newest);
+    if let Some(root) = &root {
+        list_retained(&mut device, &layout, root);
+    }
+    drop(root);
 
     // SAFETY: the region is mapped and the task is not running yet.
     let printed = unsafe { task::counter() };
     let mut machine = Machine {
         device,
+        layout,
         trigger,
         arming,
         framebuffer,
         halt_after_epoch,
+        base,
         epoch,
+        newest,
         commit_failed: false,
         printed,
     };
@@ -176,13 +212,15 @@ pub unsafe fn run(booted: Booted) -> ! {
     idt::set_handler(vector, on_trigger);
     machine.trigger.prepare();
     serial_println!(
-        "# TASK {} at epoch {epoch}, counter {printed}; a checkpoint every {} steps",
+        "# TASK {} at epoch {epoch}, counter {printed}; a checkpoint every {} steps, the next \
+         is epoch {}",
         if epoch == Epoch(0) {
             "starts"
         } else {
             "resumes"
         },
-        CHECKPOINT_INTERVAL.0
+        CHECKPOINT_INTERVAL.0,
+        newest.0.saturating_add(1)
     );
     // SAFETY: interrupts are off and the handler is not entered before `task::enter`,
     // so nothing else reads the cell during this write.
@@ -191,6 +229,13 @@ pub unsafe fn run(booted: Booted) -> ! {
     // context comes from `restore` or `load_fresh` just above, and the arming was
     // computed for `task::RESUME_PATH`.
     unsafe { task::enter(&context, arming) }
+}
+
+/// Prints the `RETAIN` lines of `root`.
+fn list_retained(device: &mut VirtioBlk, layout: &Layout, root: &RootImage) {
+    if let Err(error) = storage::report_retained(device, layout, root) {
+        panic!("listing the retained epochs: {error}");
+    }
 }
 
 /// The trigger's interrupt handler: one stop of the task.
@@ -226,12 +271,26 @@ pub fn halt_is_due(knob: Option<Epoch>, acknowledged: Epoch) -> bool {
     knob.is_some_and(|halt_after| acknowledged >= halt_after)
 }
 
+/// The epoch the next commit gets: one past the newest on the device.
+#[must_use]
+pub fn next_epoch(newest: Epoch) -> Option<Epoch> {
+    newest.0.checked_add(1).map(Epoch)
+}
+
 impl Machine {
     /// Prints what the task published, commits it, and acknowledges the commit.
     fn checkpoint(&mut self, context: &TaskContext) {
         let counter = self.print_new_lines();
-        let on_device = match self.epoch_on_device() {
-            Ok(epoch) => epoch,
+        let planned = match self.planned_epoch() {
+            Ok(Some(epoch)) => epoch,
+            Ok(None) => {
+                serial_println!(
+                    "# COMMIT FAILED epoch space exhausted at {}; counter {counter} is not \
+                     durable",
+                    self.newest
+                );
+                return;
+            }
             Err(error) => {
                 serial_println!(
                     "# COMMIT FAILED counter {counter}: reading the device after a failed \
@@ -241,29 +300,33 @@ impl Machine {
                 return;
             }
         };
-        let Some(next) = on_device.0.checked_add(1).map(Epoch) else {
-            serial_println!(
-                "# COMMIT FAILED epoch space exhausted at {on_device}; counter {counter} is not \
-                 durable"
-            );
-            return;
-        };
-        match self.commit(next, context) {
-            Ok(()) => {
+        // SAFETY: the region is mapped and the task is stopped: this runs in the
+        // trigger's handler.
+        let cells: Vec<_> = unsafe { task::capture(context) };
+        let cell_count = cells.len();
+        match commit_epoch(&mut self.device, &self.layout, &mut self.base, cells) {
+            Ok(committed) => {
                 // The last flush of the commit has returned: this is the acknowledgement.
-                serial_println!("COMMIT {next} {counter}");
-                self.epoch = next;
+                let epoch = committed.epoch;
+                serial_println!("COMMIT {epoch} {counter}");
+                serial_println!(
+                    "# DELTA epoch {epoch} parent {}: {} of {cell_count} cells written",
+                    committed.parent,
+                    committed.blocks_written
+                );
+                self.epoch = epoch;
+                self.newest = epoch;
                 self.commit_failed = false;
                 self.show(counter);
-                if halt_is_due(self.halt_after_epoch, next) {
-                    serial_println!("HALT {next}");
+                if halt_is_due(self.halt_after_epoch, epoch) {
+                    serial_println!("HALT {epoch}");
                     debug_exit::exit(ExitCode::SUCCESS);
                 }
             }
             Err(error) => {
                 self.commit_failed = true;
                 serial_println!(
-                    "# COMMIT FAILED epoch {next} counter {counter}: {error}; the last \
+                    "# COMMIT FAILED epoch {planned} counter {counter}: {error}; the last \
                      acknowledged epoch is still {}",
                     self.epoch
                 );
@@ -271,33 +334,24 @@ impl Machine {
         }
     }
 
-    /// The epoch the next commit must be later than: the acknowledged one, or a later
-    /// one that a failed commit left on the device without an acknowledgement.
+    /// The epoch the next commit gets: one past the newest on the device, `None` when
+    /// there is none.
     ///
-    /// The device is read only after a failed commit. While commits succeed it holds
-    /// what was acknowledged.
-    fn epoch_on_device(&mut self) -> Result<Epoch, SlotError> {
-        if !self.commit_failed {
-            return Ok(self.epoch);
+    /// The device is read only after a failed commit, which may have left an epoch that
+    /// was never acknowledged. While commits succeed it holds what was acknowledged.
+    fn planned_epoch(&mut self) -> Result<Option<Epoch>, EpochError> {
+        if self.commit_failed {
+            let found =
+                read_root(&mut self.device, &self.layout)?.map_or(Epoch(0), |root| root.newest());
+            if found > self.newest {
+                serial_println!(
+                    "# DEVICE holds epoch {found}, which a failed commit wrote and did not \
+                     acknowledge; the next commit is for the epoch after it"
+                );
+                self.newest = found;
+            }
         }
-        let found =
-            tardis_slot::recover_exec(&mut self.device)?.map_or(Epoch(0), |(_, image)| image.epoch);
-        if found > self.epoch {
-            serial_println!(
-                "# DEVICE holds epoch {found}, which a failed commit wrote and did not \
-                 acknowledge; the next commit is for the epoch after it"
-            );
-        }
-        Ok(found.max(self.epoch))
-    }
-
-    /// Makes the stopped task durable as epoch `epoch`.
-    fn commit(&mut self, epoch: Epoch, context: &TaskContext) -> Result<(), SlotError> {
-        // SAFETY: the region is mapped and the task is stopped: this runs in the
-        // trigger's handler.
-        let cells: Vec<_> = unsafe { task::capture(context) };
-        let image = CheckpointImage { epoch, cells };
-        tardis_slot::commit_exec(&mut self.device, &image)
+        Ok(next_epoch(self.newest))
     }
 
     /// Prints a `TICK` line for every line the task published since the last call and
@@ -309,7 +363,7 @@ impl Machine {
         let oldest = task::oldest_line(counter);
         if first < oldest {
             serial_println!(
-                "# TICK lines lost: the task printed {} lines since the last stop and its ring \
+                "# TICK lines lost: the task printed {} lines since the last stop and its table \
                  holds the last {}",
                 counter.0.saturating_sub(first.0),
                 counter.0.saturating_sub(oldest.0)
@@ -337,6 +391,13 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_epoch_is_one_past_the_newest() {
+        assert_eq!(next_epoch(Epoch(0)), Some(Epoch(1)));
+        assert_eq!(next_epoch(Epoch(41)), Some(Epoch(42)));
+        assert_eq!(next_epoch(Epoch(u64::MAX)), None);
+    }
 
     #[test]
     fn without_the_knob_the_machine_never_halts() {

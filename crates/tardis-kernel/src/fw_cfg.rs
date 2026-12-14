@@ -1,8 +1,9 @@
 //! QEMU's firmware configuration device, read through its I/O ports.
 //!
-//! The harness passes boot-time test knobs as named files, for example
+//! The harness passes boot-time knobs as named files, for example
 //! `-fw_cfg name=opt/tardis/halt_after_epoch,string=3`. A knob read here must never
-//! influence checkpoint bytes.
+//! influence checkpoint bytes, except that [`RESUME_EPOCH`] selects the state the task
+//! resumes from, which becomes the parent of the next commit.
 use tardis_slot::Epoch;
 
 use crate::arch::port::{inb, outw, Port};
@@ -21,6 +22,9 @@ const VALUE_SIZE: usize = 24;
 
 /// Name of the knob that stops the kernel after it acknowledged a given epoch.
 pub const HALT_AFTER_EPOCH: &str = "opt/tardis/halt_after_epoch";
+
+/// Name of the knob that boots into a retained epoch instead of the newest one.
+pub const RESUME_EPOCH: &str = "opt/tardis/resume_epoch";
 
 /// Why a knob could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -44,6 +48,17 @@ pub enum FwCfgError {
 /// The caller must report it and must not guess a value.
 pub fn halt_after_epoch() -> Result<Option<Epoch>, FwCfgError> {
     Ok(read_decimal(HALT_AFTER_EPOCH)?.map(Epoch))
+}
+
+/// Reads [`RESUME_EPOCH`]. `Ok(None)` means the knob is not set: resume the newest epoch.
+///
+/// # Errors
+///
+/// [`FwCfgError`] when the device is missing or the value is not a decimal integer.
+/// The caller must not fall back to the newest epoch: a boot that named an epoch gets
+/// no substitute.
+pub fn resume_epoch() -> Result<Option<Epoch>, FwCfgError> {
+    Ok(read_decimal(RESUME_EPOCH)?.map(Epoch))
 }
 
 fn read_decimal(name: &str) -> Result<Option<u64>, FwCfgError> {

@@ -50,6 +50,7 @@ cargo test -p tardis-kernel --lib                                          # pur
 scripts/verify.sh --fast                                                   # Verus, tardis-slot and tardis-epoch
 cargo test -p tardis-slot
 cargo test -p tardis-epoch
+cargo build -p tardis-epoch --target x86_64-unknown-none                   # stays no_std
 cargo test -p tardis-harness --lib --test model                            # no QEMU needed
 scripts/build-kernel.sh && cargo test -p tardis-harness --test qemu        # the kernel under QEMU
 ```

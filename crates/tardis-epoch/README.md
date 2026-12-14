@@ -5,11 +5,28 @@ pulled plug, with commits that write only the cells that changed. The design is 
 [`docs/milestone-1.md`](../../docs/milestone-1.md), the decisions in
 [ADR 0002](../../docs/adr/0002-milestone-1-decisions.md).
 
-This build step (step 2 of the design's build order) is the abstract layer only:
-specifications and proofs, lemmas 1 to 8 of the proof order. The executable commit and
-recovery over `tardis-slot` and `BlockDevice`, the byte-level entry codec, the root
-decoder fuzz target and the refinement proof (lemma 9) come next. The only executable
-code is the two newtypes `BlockNo` and `Retention`.
+Build steps 2 to 4 of the design's build order are done: the abstract model with lemmas
+1 to 8, the host tests and fuzz targets, and the executable commit and recovery over
+`tardis-slot` and `BlockDevice`, verified against the model, with lemma 9
+(`bytes_refine_epochs`) tying the bytes on the device to the machine. The kernel does not
+use the crate yet (build steps 6 and 7).
+
+## API
+
+| Item | What it does |
+|---|---|
+| `Layout::new(geometry, retention, cells)` | Checks the device: K stores and one delta fit in the arena, a root of K entries fits a slot |
+| `Layout::required_slot_sectors`, `required_arena_sectors` | The smallest accepted device for K and S |
+| `commit_epoch(dev, layout, &mut base, next)` | Reads the root back, plans by comparing `next` with `base` byte by byte, flushes, writes one block per changed cell into the lowest free blocks, flushes, commits the new root. On `Ok`, `base` becomes `next` |
+| `commit_epoch_traced` | The same, with the refinement postcondition: every device state of the commit is covered by a reachable machine state |
+| `read_root(dev, layout)` | The root `tardis-slot` recovers, decoded; `None` on a device with no checkpoint |
+| `read_epoch(dev, layout, root, epoch)` | The store of one retained epoch; each block is checked against the length and hash in its entry |
+| `recover_epoch(dev, layout, wanted)` | Boot-time recovery: a named epoch or nothing (no substitute), or the newest whole epoch with every damaged one skipped |
+| `encode_entry`, `decode_entry` | The entry codec; decoding accepts exactly what encoding produces |
+
+Errors are `EpochError` (and `Damage` for a block that fails its check). A cell is one
+4 KiB page in one block (`BLOCK_BYTES`, `BLOCK_SECTORS`). The crate is `no_std` with
+`alloc`.
 
 ## Verify
 
@@ -34,6 +51,14 @@ cargo test -p tardis-epoch
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check && verusfmt --check crates/tardis-epoch/src/*.rs
 cargo llvm-cov -p tardis-epoch --fail-under-lines 85
+cargo bench -p tardis-epoch --bench commit   # iai-callgrind; baseline in benches/commit.baseline.txt
+```
+
+Fuzz targets (nightly, not workspace members; see `fuzz/Cargo.toml`):
+
+```sh
+cd crates/tardis-epoch && cargo +nightly fuzz run decode_entry
+cd crates/tardis-epoch && cargo +nightly fuzz run decode_root
 ```
 
 Format `src/` with `verusfmt crates/tardis-epoch/src/*.rs`, then `cargo fmt --all`.
@@ -54,6 +79,11 @@ roots, together with the arena:
 - A commit is the steps `Start` (protocol steps 1 to 5: read the root from what reads
   return, flush, plan), `WriteOk` / `WriteFailed` (step 6), `FlushBlocks` (step 7),
   `SlotOk` / `SlotFailed` (step 8). `Abort` and `Crash` can happen anywhere.
+- The **base** of a commit is the store of the epoch it resumed from. When the good root
+  no longer retains that epoch (a commit after a boot into the oldest epoch reached its
+  commit point unacknowledged, and is retried), the plan uses the empty base: every cell
+  is written and nothing is shared. A base not older than the new epoch is refused
+  (`BaseTooNew`), on a blank device too.
 
 ## Invariants
 
@@ -78,7 +108,15 @@ roots, together with the arena:
 | 5 | `commit_reads_back`, `reads_back_anywhere`, `retry_plans_on_durable` | `proofs` |
 | 6 | `retention_window` (on `tardis-slot`'s `ack_implies_durable`) | `proofs` |
 | 7 | `past_boot_extends`, `epochs_never_regress` (on `epochs_monotone`) | `proofs` |
-| 8 | `root_canonical`, `lemma_root_decodes` | `plan`, `root` |
+| 8 | `root_canonical`, `lemma_root_decodes`; at the byte level `lemma_dec_enc`, `lemma_enc_dec` | `plan`, `root`, `entry` |
+| 9 | `bytes_refine_epochs`; for the commit, the postcondition of `commit_epoch_traced` | `refinement`, `commit` |
+
+Lemma 9 states: from a device that refines a reachable machine state, after any crash the
+bytes decode to a root that is the good root of a reachable machine state satisfying the
+invariant, and every retained epoch reads back from the arena as the store committed
+under it. The executable side of it is the verified postconditions of `read_root` (the
+decoded root is `rec_root` of the device) and `read_epoch` (the store read is `read` of
+the arena at the entry).
 
 `witness` builds a concrete image and trace from a blank device (a commit, a failed
 commit, its retry) that meets the preconditions of the lemmas, and shows with

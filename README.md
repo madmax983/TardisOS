@@ -60,7 +60,7 @@ counter and the epoch on the framebuffer. The serial line is the test oracle.
 | Crate | Role | Checked by |
 |---|---|---|
 | [`crates/tardis-slot`](crates/tardis-slot/README.md) | Two-slot checkpoint storage: codec, `recover_exec`, `commit_exec`, the `BlockDevice` trait. `no_std` | Verus proofs, host tests against a tearing device, fuzzing |
-| [`crates/tardis-epoch`](crates/tardis-epoch/README.md) | Milestone 1, in progress: the verified epoch model (retained roots, deltas, block allocation, retention) over `tardis-slot`. Specification and proofs only so far. `no_std` | Verus proofs |
+| [`crates/tardis-epoch`](crates/tardis-epoch/README.md) | Milestone 1, in progress: retained roots and delta commits over `tardis-slot`. The verified model, and the executable commit and recovery verified against it; not yet used by the kernel. `no_std` | Verus proofs, host tests against a tearing device, fuzzing, an instruction-count benchmark |
 | [`crates/tardis-kernel`](crates/tardis-kernel/README.md) | The kernel: boot, serial, virtio-blk, the counter task, the instruction-count trigger, commit and recovery, the framebuffer | Booted under QEMU by the harness; host unit tests for its pure code |
 | [`crates/tardis-harness`](crates/tardis-harness/README.md) | QEMU launcher, kill scheduler, serial parser, image corrupter, property checkers | Its own unit tests and a model machine |
 
@@ -128,6 +128,7 @@ scripts/verify.sh
 # Host tests: the slot and epoch crates, the harness, and the scenarios against a model machine
 cargo test -p tardis-slot
 cargo test -p tardis-epoch
+cargo build -p tardis-epoch --target x86_64-unknown-none   # the epoch crate is no_std
 cargo test -p tardis-harness --lib --test model
 cargo test -p tardis-kernel --lib          # the kernel's pure code, on the host
 
@@ -149,6 +150,12 @@ for part in 0 1 2 3 4 5 6 7 8 9; do
 done
 grep -c '^ok seed=' kill-schedules.log
 
+# Decoder fuzzing (nightly), and the instruction-count benchmarks (valgrind)
+(cd crates/tardis-slot && cargo +nightly fuzz run decode_slot)
+(cd crates/tardis-epoch && cargo +nightly fuzz run decode_root)
+cargo bench -p tardis-slot --bench encode
+cargo bench -p tardis-epoch --bench commit
+
 # Determinism against the committed digests (the two-host check)
 cargo test -p tardis-harness --test qemu determinism
 ```
@@ -164,6 +171,7 @@ interval (default 10,000,000 instructions).
 | Equal checkpoints encode to equal bytes | Verus: `crates/tardis-slot/src/codec.rs` (`encode_canonical`) |
 | What is assumed, not proved | `crates/tardis-slot/src/axioms.rs` |
 | Milestone 1, abstract layer: every retained epoch reads back after a crash anywhere, a retry after a failed commit included; a commit writes only blocks free in the durable root; the root keeps the last K epochs; allocation never fails in an accepted geometry; a boot into the past extends history | Verus: `crates/tardis-epoch/src/proofs.rs` and the modules it names (no trusted item of its own) |
+| Milestone 1, executable layer: the commit and recovery on a real device refine that model; after any crash the bytes decode to a root of a reachable machine state and every retained epoch reads back as committed, with no assumption that a hash identifies its data | Verus: `crates/tardis-epoch/src/refinement.rs` (`bytes_refine_epochs`), `commit.rs`, `recover.rs`; host tests in `crates/tardis-epoch/tests/epoch` |
 | The counter resumes at or after the last acknowledged commit, resets only when nothing was committed, survives damage to one slot, reports damage to both | QEMU tests: `crates/tardis-harness/tests/qemu`, scenarios in `tests/scenarios` |
 | Nothing but a commit writes the checkpoint disk, and a commit writes only its target slot | `writes::only_commits_write_the_image` in the same tests, from QEMU's log of every write request to the image |
 | The screen shows the epoch and the counter of the last acknowledged commit, also after a kill and a reboot | `display::the_screen_follows_the_counter_across_a_kill` in the same tests, read back from a screendump with the kernel's font |

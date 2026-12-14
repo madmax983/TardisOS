@@ -271,6 +271,30 @@ recovers an acknowledged state with every retained epoch whole. Only damage from
 tolerated less. The RED table has a row for it ("No epoch is whole"): damage to a shared
 block must be reported, never answered with a fresh start in silence.
 
+## Notes from the implementation (build step 4)
+
+Choices the decisions above left open, made while writing and verifying `tardis-epoch`:
+
+- **Planning happens before the flush of step 2, and is used after it.** `commit_epoch`
+  reads the root (step 1), computes the plan (steps 3 to 5), then flushes (step 2), so a
+  store with the wrong cells or a page of the wrong length is refused before the device
+  is touched. This is the same commit: a flush does not change what reads return, and
+  the plan is a function of the root read and the two stores. The proof states it that
+  way: the model's `Start` step flushes and then plans, and the executable commit is
+  verified to refine it.
+- **A base the root no longer retains.** The commit compares the new store with the
+  store of the epoch the boot resumed from (or the last commit). When the good root no
+  longer retains that epoch, which happens when a commit after a boot into the oldest
+  epoch reached its commit point unacknowledged and is retried, there is no block to
+  share with. The plan then uses the empty base and writes every cell; the parent is
+  still the resumed epoch. A base at least as new as the epoch the commit would create
+  is refused (`BaseTooNew`), on a blank device too.
+- **Errors without `thiserror`.** `tardis-epoch` admits no Verus attribute at all, and
+  the derive needs one to be used from verified code. `EpochError` and `Damage`
+  implement `Display` and `core::error::Error` by hand.
+- **Page-sized cells only.** `Layout` checks that every cell value is exactly
+  `BLOCK_BYTES` (4096) long; block `b` is the 8 sectors from LBA `2 * slot_sectors + 8 b`.
+
 ## Trusted, and not covered by a proof
 
 Nothing beyond Milestone 0 (ADR 0001 and `crates/tardis-slot/src/axioms.rs`). The first two

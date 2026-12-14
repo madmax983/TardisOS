@@ -362,8 +362,34 @@ If lemma 9 fights back, simplify the root layout before adding proof machinery.
 | Arena never fills | Property | Over long random runs at the smallest accepted geometry, no commit fails for space. |
 | Root decoder fuzz | Fuzz | Arbitrary bytes never decode to a root that refers outside the arena, repeats an epoch, or breaks ordering. |
 | Determinism, with history | Determinism | Two runs from the same image, with the same boots into the past, give byte-identical live images, and byte-identical whole devices when no boot was killed or faulted; a golden digest pins it across hosts. |
+| Retry after the resumed epoch aged out | Regression shape | After a boot into the oldest retained epoch, a commit reaches its commit point unacknowledged (its last flush fails) and is retried in the same boot. The retry plans on a root that no longer retains the resumed epoch: it writes every cell, takes the resumed epoch as parent, and every retained epoch reads back. Found while proving step 4, where the model first assumed the resumed epoch was always in the good root. |
 
 Any bug found during the milestone gets its own row before it is fixed.
+
+### Rows and the host tests that check them
+
+Host tests are in `crates/tardis-epoch/tests/epoch`, on `tardis-slot`'s simulated
+tearing device; the QEMU rows come with build steps 5 to 7.
+
+| Row | Host test |
+|---|---|
+| Retry without a reboot, with an arena | `retry::the_scenario_is_the_dangerous_one`, `retry::a_retry_killed_anywhere_three_crashes_deep_reads_back` |
+| Boot into the past | `edge::a_boot_into_the_past_commits_above_every_epoch_with_the_old_one_as_parent` |
+| Epoch not retained | `edge::an_epoch_that_aged_out_or_never_existed_is_reported_and_nothing_resumes`, `edge::a_blank_device_has_no_checkpoint_whatever_is_named` |
+| Fewer than K commits | `edge::with_fewer_than_k_commits_exactly_those_are_retained` |
+| Delta is small | `delta::an_unchanged_store_writes_no_block`, `delta::the_first_commit_writes_every_cell_into_the_lowest_blocks`, `delta::changed_cells_share_nothing_and_unchanged_cells_share_their_block`, `delta::blocks_written_are_exactly_the_cells_changed` |
+| Read back every epoch | `readback::every_retained_epoch_reads_back_as_committed`, `readback::a_long_fixed_schedule_reads_back` |
+| Naming the newest epoch | `edge::naming_the_newest_epoch_gives_the_same_bytes_as_naming_none` |
+| Abandoned commit | `edge::an_abandoned_commit_leaves_the_live_image_of_every_later_epoch_unchanged` |
+| No epoch is whole | `damage::damage_to_a_block_every_epoch_shares_leaves_no_epoch_whole` |
+| Damaged block | `damage::a_damaged_block_affects_exactly_the_epochs_that_refer_to_it`, `damage::a_named_epoch_that_is_damaged_gets_no_substitute`, `errors::a_block_whose_hash_does_not_match_is_reported_with_its_cell` |
+| Damaged slot, with history | `damage::damage_to_the_newer_slot_recovers_the_older_root_with_every_epoch` |
+| Arena never fills | `edge::the_arena_never_fills_at_the_smallest_geometry` |
+| Root decoder fuzz | `crates/tardis-epoch/fuzz` targets `decode_entry` and `decode_root`; on the host `codec::*` |
+| Retry after the resumed epoch aged out | `edge::a_retry_whose_resumed_epoch_aged_out_writes_every_cell` |
+
+`errors::*` covers every typed error (layouts, commits and recoveries refused, the device
+untouched where promised).
 
 ## Contract between kernel and harness
 
@@ -410,6 +436,11 @@ Build order:
 8. The recorded demo.
 
 The house rules of Milestone 0 apply, with new newtypes `BlockNo` and `Retention`.
+
+Status: steps 1 to 4 are done. `tardis-epoch` verifies (lemmas 1 to 9, no assumption
+and no trusted item), its host tests pass, both fuzz targets exist, and the delta commit
+has an iai-callgrind baseline. The fuzz targets have run for ten minutes each without a
+finding; the hour of the definition of done is still to come. Steps 5 to 8 are next.
 
 ## Open decisions
 
@@ -460,13 +491,13 @@ tight; and J7.
 ## Definition of done
 
 - [x] The nine open decisions are recorded in ADR 0002
-- [ ] The Verus epoch model verifies, lemmas 1 to 9 proved, no `assume`, and no trusted assumption beyond Milestone 0's
+- [x] The Verus epoch model verifies, lemmas 1 to 9 proved, no `assume`, and no trusted assumption beyond Milestone 0's
 - [ ] Every Milestone 0 gate is still green, `tardis-slot`'s proofs over the widened device model included
 - [ ] Every test in the RED table exists and passes
 - [ ] Kill-anywhere with history has run at least 1,000 schedules without a failure
 - [ ] The determinism test with history passes on two separate hosts
 - [ ] The root decoder fuzz target has run for an hour with no findings
 - [ ] Host crates meet the coverage floor, and CI is green end to end
-- [ ] The iai-callgrind baseline covers a delta commit next to the full encode
+- [x] The iai-callgrind baseline covers a delta commit next to the full encode
 - [ ] A recorded demo shows the counter resuming from the newest epoch after a kill, and from an older epoch on request
 - [ ] `CLAUDE.md`, README and public API doc comments cover the new crate and the changed contract

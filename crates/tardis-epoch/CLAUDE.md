@@ -16,7 +16,18 @@ bites here too.
 | `machine` | `Slots`, `Phase`, `Machine`, `Step`, `step`, `trace`, `inv` and its parts |
 | `proofs` | one lemma per step kind, lemma 4 to 7, the projection to `tardis-slot`'s run model |
 | `witness` | concrete image and trace; the negative control for the flush before planning |
-| `types` | `BlockNo`, `Retention` (the only executable code) |
+| `types` | `BlockNo`, `Retention` |
+| `layout` | `Layout`, `BLOCK_BYTES`/`BLOCK_SECTORS`, `block_lba`, the space check of `Layout::new` |
+| `error` | `EpochError`, `Damage`; `Display` written by hand (no `thiserror` derive: it would need a Verus attribute) |
+| `entry` | `enc_entry`/`dec_entry` as specs, `lemma_dec_enc`, `lemma_enc_dec` |
+| `image` | `encode_entry`, `decode_entry`, `RootImage::decode`, `Snapshot` |
+| `arena` | `arena_of` (the block bytes of a device), `check_geometry`, `read_block` |
+| `planner` | `plan_commit` (pure), verified to compute `plan`'s `Plan` (`plan_matches`) |
+| `frame` | closed `block_frame`: what one block write may change; `lemma_frame_facts` opens it |
+| `steps` | closed phase predicates of a commit (`hyp`, `writing_at`, `stopped`, `written`, `finished`) |
+| `commit` | `write_block`, `write_blocks`, `commit_epoch`, `commit_epoch_traced` |
+| `recover` | `read_root`, `read_epoch`, `recover_epoch` |
+| `refinement` | `refines`, `reachable`, `crash_ok`, lemma 9 `bytes_refine_epochs` |
 
 ## Rules specific to this crate
 
@@ -56,5 +67,23 @@ bites here too.
 - Negative controls: after a proof goes through easily, add `assert(false)` at its end
   and check Verus rejects it. The witness module was checked this way too, which shows
   the witness image is not inconsistent.
+- Executable functions whose context holds `inv`, `step` or `refines` unfolded run out
+  of solver resources. Keep such predicates `closed` in their own module (`frame`,
+  `steps`) and export only the facts a caller needs through lemmas. Lemmas used by
+  `commit` export `reachable`, not `step`.
+- A `while` loop forgets every fact about the state before it unless the invariant
+  repeats it: `s0 == old(dev).view()`, the ghost tuple equal to its destructured parts,
+  an `Option` being `None`. Most "postcondition not satisfied" errors after a loop are
+  this.
+- Prefer a witness lemma (`lemma_entry_has` returns the index) over an `exists` in an
+  `ensures`: the trigger chosen for the postcondition rarely matches the one the caller
+  needs.
+- Ghost parameters of executable functions are written `Ghost(x): Ghost<T>` and ghost
+  results bound as `let (r, Ghost(t)) = ...`; a plain `g: Ghost<T>` that is used only
+  in specs is an unused variable in the plain build. Types that appear in such
+  signatures (`Machine`, `Plan`, `DevState`, `Store`) are ordinary `use`s.
+- Some Clippy lints cannot be met in verified code without extra spec work (a closure
+  for `map_or`, `Option<&T>` for a root the specs match on). Those few are allowed on
+  the function, with a comment saying why.
 - Two formatters, as in `tardis-slot`: `verusfmt crates/tardis-epoch/src/*.rs`, then
   `cargo fmt --all`. Never `cargo verus fmt` without paths.

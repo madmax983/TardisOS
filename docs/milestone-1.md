@@ -1,7 +1,9 @@
 # TardisOS Milestone 1: The Counter That Remembers
 
-Status: **draft for approval.** No code exists for this milestone. The eight open decisions
-at the end each carry a recommendation; nothing is built until they are chosen.
+Status: **draft for approval.** No code exists for this milestone. The nine open decisions
+at the end each carry a recommendation; nothing is built until they are chosen. The draft
+has been through one adversarial review; what it changed is listed under
+"Review of the first draft".
 
 ## Summary
 
@@ -36,12 +38,14 @@ The table of Milestone 0 stands. This is what each row means now.
 | Ping-pong slots, not an append-only log | The two slots and their commit protocol are unchanged and stay the only commit point. The arena is not a log: a block is rewritten in place once no retained epoch refers to it. Compaction never exists. |
 | Abstract cell and delta model | Exercised for real: the store of an epoch is its parent's store with that epoch's delta applied. |
 | Checkpoint trigger is an instruction count | Unchanged. |
-| Determinism is a hard requirement | Same starting image, same N and same K give byte-identical devices, arena included. Block allocation is therefore a pure function, with no choice in it. |
+| Determinism is a hard requirement | Same starting image, same N and same K give a byte-identical live image: the root, and the bytes of every block it refers to. Block allocation is therefore a pure function, with no choice in it. Free blocks may hold stale bytes of abandoned commits and are not part of the claim. |
 | One address space, ring 0 | Unchanged. |
 | HolyRust is real Rust | Not a Milestone 1 concern. |
 
 Also settled, from Milestone 0 and not reopened: x86_64, Limine, virtio-blk, QEMU
-`-icount`, BLAKE3, the slot header, and `tardis-slot`'s proofs and trusted assumptions.
+`-icount`, BLAKE3, the slot header, the slot commit protocol and the three trusted
+assumptions. `tardis-slot`'s device model is reopened on purpose in one respect: it must
+learn that the device is longer than two slots (open decision 8).
 
 ## Boundary
 
@@ -52,10 +56,11 @@ Also settled, from Milestone 0 and not reopened: x86_64, Limine, virtio-blk, QEM
 - A commit never writes a block that the root it would fall back to refers to.
 - The store of an epoch equals its parent's store with its delta applied, and a commit
   writes exactly the blocks of its delta.
-- After any crash, the recovered root retains the K − 1 most recently acknowledged
-  epochs, as well as the epoch it recovers.
+- After any crash, the recovered root holds the K epochs that last reached their commit
+  point. Every acknowledged epoch newer than the oldest of them is among them.
 - With a geometry that passes the build-time check, a commit never runs out of blocks.
-- Root bytes and block placement are a function of the previous root and the new store.
+- Root bytes and block placement are a function of the previous root, the epoch resumed
+  from and the new store.
 
 **Must be observably true (tests, under QEMU):**
 
@@ -67,15 +72,23 @@ Also settled, from Milestone 0 and not reopened: x86_64, Limine, virtio-blk, QEM
 - After a boot into the past, a kill at any instant still recovers an acknowledged state,
   and epochs still never go backwards.
 - A commit writes far fewer sectors than the store holds when little changed.
-- A damaged block never goes unnoticed, and never takes a healthy epoch with it.
+- A damaged block never goes unnoticed, and affects exactly the epochs that refer to it.
+  When no epoch is whole, the boot says `NO VALID CHECKPOINT` and `damaged`.
 
 **Trusted, not proved:**
 
-- The three assumptions of Milestone 0, now over the arena as well: a crash damages only
-  sectors being written, a write is durable once a flush after it returns, and the hash
-  never accepts damaged bytes.
-- No new assumption is wanted. If the proof asks for one, that is a design smell to raise
-  before adding it.
+- The three assumptions of Milestone 0, the first two now over the arena as well: a crash
+  damages only sectors being written, and a write is durable once a flush after it
+  returns. The third stays what it was, a statement about header sectors.
+- No new assumption is wanted. In particular nothing may assume that a hash identifies
+  its block: Milestone 0 keeps the hash uninterpreted, and so does this milestone. The
+  proofs get "a retained block holds its value" from framing (nothing ever wrote it), not
+  from its hash. The hash only detects damage that the crash model does not contain.
+
+**Weaker than Milestone 0, and stated openly:** Milestone 0 survived any damage to one
+slot. Here a cell that never changes lives in one block shared by every epoch of both
+roots, so damage to that one block (bit rot, not a crash) leaves no whole epoch. Open
+decision 9 is whether to accept that or to mirror.
 
 ## Storage model
 
@@ -103,9 +116,10 @@ flowchart LR
 ```
 
 **Root.** What a slot holds is no longer the store but a root. In `tardis-slot`'s terms the
-root is still a checkpoint: an epoch and a store of cells, encoded and committed exactly
-as before. Milestone 1 defines what those cells mean. A root holds, for each retained
-epoch:
+root is still a checkpoint, encoded and committed exactly as before: its epoch is the
+newest epoch, and it has one cell per retained epoch, with the epoch as cell id and the
+serialized entry as value. Ascending cell ids are then epoch order. The entry encoding is
+new, and needs its own canonical-encoding proof and fuzz target. An entry holds:
 
 | Field | Purpose |
 |---|---|
@@ -113,13 +127,17 @@ epoch:
 | Parent epoch | The epoch this store was derived from; 0 for the first |
 | Cell map | For each cell id: block number, value length, value hash |
 
+At today's geometry (255 payload sectors per slot, about 64 bytes per map entry) a root of
+K = 8 epochs has room for about 250 cells per epoch.
+
 Two epochs that hold the same value for a cell refer to the same block. That sharing is
 the whole of "incremental": the root repeats the small map, the arena never repeats a
 value.
 
 **Delta.** The delta of a commit is the set of cells whose value differs from the parent
-epoch's value. Whether a value differs is decided by content (open decision 3), so the
-delta is a function of the two stores and not of how the task happened to write.
+epoch's value. Whether a value differs is decided by comparing bytes (open decision 3), so
+the delta is a function of the two stores and not of how the task happened to write. The
+set of cell ids is fixed for the life of an image; a store never loses a cell.
 
 **Allocation.** A block is free if no epoch in a root refers to it. The free set is
 computed in memory from the root and never stored. A commit takes the lowest-numbered free
@@ -127,19 +145,26 @@ blocks, in ascending cell id order.
 
 **Commit protocol.** The kernel stops the task, then:
 
-1. Computes the delta against the parent epoch.
-2. Builds the new root: the retained epochs of the good root, minus those the retention
+1. Reads the good root from the device: the one recovery would return now.
+2. Flushes. After this the good root is durable, whatever an earlier failed commit left
+   pending.
+3. Computes the delta against the parent epoch.
+4. Builds the new root: the retained epochs of the good root, minus those the retention
    policy drops, plus the new epoch.
-3. Allocates blocks for the delta from the blocks that are free in the **good** root, the
-   one recovery would return now.
-4. Writes those blocks.
-5. Flushes.
-6. Commits the new root with `tardis-slot`'s `commit_exec`, unchanged. Its header write is
-   the commit point, and its last flush is what the acknowledgement waits for.
+5. Allocates blocks for the delta from the blocks that are free in the good root.
+6. Writes those blocks.
+7. Flushes.
+8. Commits the new root with `tardis-slot`'s slot protocol. Its header write is the commit
+   point, and its last flush is what the acknowledgement waits for.
 
-Step 3 is what keeps the fallback whole. Each commit writes only blocks that are free in
-the root before it, so the root in the other slot never loses a block, however old it is.
-"Damage to one slot never prevents boot" carries over without a new mechanism.
+Step 5 is what keeps the fallback whole. Each commit writes only blocks that are free in
+the durable root before it, so the root in the other slot never loses a block, however
+old it is.
+
+Steps 1 and 2 are the Milestone 0 lesson "retry without a reboot", again. Without them a
+commit after a failed final flush would plan on a root that exists only in pending
+writes, free the blocks of that root's dropped epoch, write over them, and a crash would
+then bring back the older root with its oldest epoch destroyed.
 
 **Recovery.** Recover the root with `recover_exec`, unchanged. Pick the epoch: the newest,
 or the one the boot asked for. Read its cells from the arena and check each against its
@@ -157,7 +182,8 @@ later milestone can swap it.
 
 **Space.** With S cells in the store, a geometry is accepted only if the arena has at
 least (K + 1) × S blocks and a slot can hold a root of K maps of S cells. Then K retained
-stores and one delta in flight always fit, and a commit cannot fail for space.
+stores and one delta in flight always fit, and a commit cannot fail for space. The bound
+is tight: the blocks of the epoch a commit drops cannot be reused by that same commit.
 
 **Workload.** The counter alone dirties every page it owns at every tick, which would make
 every delta the whole store. The task gains a table of past counter values, a few dozen
@@ -165,7 +191,13 @@ pages of which each epoch touches one or two (open decision 7).
 
 ## SPEC: Verus epoch model
 
-This stub has not been run through Verus. Treat it as the intended shape.
+This stub has not been run through Verus, and it is a sketch of the abstract layer only.
+Known gaps, to be closed when the spec is written for real: `holds(a, r)` means "block
+`r.block` of the arena has the value committed under `r`" and is defined by the history,
+not by a hash; `epoch_step` is left without a body; `recover_root` decodes the recovered
+checkpoint into a root; the spine lemma must also say what the new entry reads as; and an
+arena with pending and torn sectors lives one layer down, in `tardis-slot`'s device
+model.
 
 ```rust
 use vstd::prelude::*;
@@ -208,7 +240,7 @@ pub open spec fn read(a: Arena, e: EpochEntry) -> Option<Store> {
     }
 }
 
-/// The cells that differ from the parent: a function of two stores.
+/// The cells that differ from the parent: a function of two stores with the same cells.
 pub open spec fn delta_of(parent: Store, next: Store) -> Delta {
     next.restrict(Set::new(|c: CellId| !parent.dom().contains(c) || parent[c] != next[c]))
 }
@@ -242,15 +274,16 @@ pub proof fn retained_epochs_stable(pre: Machine, post: Machine)
 | J1 | Retained epochs are readable | For the root `recover` returns, every entry reads as the store committed under its epoch. |
 | J2 | Deltas are sound | `store(e) == apply(store(parent(e)), delta(e))`, and commit `e` writes exactly the blocks of `delta(e)`. |
 | J3 | The fallback is never written | A commit writes only blocks outside `referenced(good root)`. |
-| J4 | Retention | After any crash the recovered root retains the K − 1 most recently acknowledged epochs and the epoch it recovers. |
+| J4 | Retention | After any crash the recovered root holds the K epochs that last reached their commit point; every acknowledged epoch newer than the oldest of them is among them. An epoch that reached its commit point and was never acknowledged takes a place in the K. |
 | J5 | Space | With an accepted geometry, allocation always succeeds. |
-| J6 | Determinism | The new root and the placement of every block are a function of the previous root and the new store. |
+| J6 | Determinism | The new root and the placement of every block are a function of the previous root, the epoch resumed from and the new store. |
 | J7 | History only grows | A commit after a boot into epoch E has an epoch above every epoch in the root and parent E, and changes what no retained epoch reads as. |
 
 **Proof order**
 
-1. `delta_apply`. `apply(parent, delta_of(parent, next)) == next`, and `delta_of` is empty
-   exactly when the stores are equal. The monoid laws of Milestone 0 do the work.
+1. `delta_apply`. For stores with the same cell ids, `apply(parent, delta_of(parent, next))
+   == next`, and `delta_of` is empty exactly when the stores are equal. The monoid laws of
+   Milestone 0 do the work.
 2. `alloc_is_free_and_total`. The allocator returns distinct blocks outside
    `referenced(good)`, and succeeds under the geometry bound. Gives J3 and J5.
 3. `block_write_frames_root`. A block write outside `referenced(r)`, torn or whole,
@@ -259,12 +292,12 @@ pub proof fn retained_epochs_stable(pre: Machine, post: Machine)
    `commit_step_safe` for the slot steps.
 5. `commit_reads_back`. After the commit point, the new entry reads as the new store, and
    every kept entry reads as it did. With 4, gives J1 and J2 for a commit with a crash
-   anywhere.
+   anywhere, a commit that follows a failed one in the same boot included.
 6. `retention_window`. Induction over commits and crashes, on Milestone 0's
    `ack_implies_durable`. Gives J4.
 7. `past_boot_extends`. A commit from a boot into E. Gives J7, and with Milestone 0's
    `epochs_monotone` that epochs never regress.
-8. `root_canonical`. Root encoding and allocation are functions of their inputs, and
+8. `root_canonical`. Entry encoding and allocation are functions of their inputs, and
    decoding inverts encoding. Gives J6 at the storage layer.
 9. `bytes_refine_epochs`. The exec commit and recovery refine the model. As with lemma 7
    of Milestone 0, this is the hard one.
@@ -275,7 +308,8 @@ If lemma 9 fights back, simplify the root layout before adding proof machinery.
 
 | Test | Kind | Asserts |
 |---|---|---|
-| Milestone 0 rows | Regression | Every row of the Milestone 0 RED table passes unchanged in meaning. |
+| Milestone 0 rows | Regression | Every row of the Milestone 0 RED table passes for boots that name no epoch. Three rows are restated, see "Contract": epochs never regress, kill anywhere, and only commits write the image (now: the target slot and blocks free in the good root). The flush numbers of the failed-flush rows move, because a commit has two more flushes. |
+| Retry without a reboot, with an arena | Regression shape | The final flush of a commit fails, the next commit starts in the same boot and is killed before its first flush returns: the recovered root still reads back every one of its epochs. On the simulated device, enumerated over every crash point, three crashes deep. |
 | Retained epochs listed | Happy path | After a clean run to epoch e, a boot lists the last K epochs, each with the counter its `COMMIT` announced. |
 | Boot into the past | Happy path | A boot that asks for retained epoch E resumes with E's counter; the next `COMMIT` has an epoch above every earlier one. |
 | Epoch not retained | Edge | A boot that asks for an epoch that aged out, or never existed, reports it and resumes nothing. It does not fall back to the newest in silence. |
@@ -283,12 +317,17 @@ If lemma 9 fights back, simplify the root layout before adding proof machinery.
 | Delta is small | Property | Over random workloads on the host, the blocks a commit writes are exactly the cells that changed; an unchanged store writes no block. |
 | Read back every epoch | Property | Over random commit sequences on the simulated device, with crashes and torn writes anywhere, every retained epoch of the recovered root reads as its committed store. |
 | Kill anywhere, with history | Property (QEMU) | The kill schedules of Milestone 0, with boots into random retained epochs mixed in: every boot resumes an acknowledged state, epochs never regress, every listed epoch matches its `COMMIT`. |
-| Kill inside a delta write | Regression shape | Kills aimed at the block writes before the slot commit recover the previous root with all K epochs intact. |
+| Kill inside a delta write | Regression shape | Kills aimed at the block writes before the slot commit recover the previous root with all K epochs intact. The campaign counts these landings and fails if none occurred. |
+| Failed commit, then the past | Fault injection | A commit fails, and the next boot names a retained epoch: it resumes, and the next `COMMIT` is above every epoch on the device. |
+| Halt knob after a boot into the past | Edge | The machine halts at the first acknowledged commit at or after the knob's epoch. |
+| Naming the newest epoch | Determinism | A boot that names the newest epoch gives the same bytes as a boot that names none. |
+| Abandoned commit | Determinism | A commit killed before its commit point leaves the live image, and the live image of every later epoch, identical to a run without it. |
+| No epoch is whole | Fault injection | Damage to a block every epoch shares: `NO VALID CHECKPOINT` and a `damaged` line, never a fresh start in silence. |
 | Damaged block | Fault injection | Damage to one arena block is reported, and exactly the epochs that refer to it are affected. |
 | Damaged slot, with history | Fault injection | Damage to the newer slot recovers the older root, and every one of its epochs still reads back. |
 | Arena never fills | Property | Over long random runs at the smallest accepted geometry, no commit fails for space. |
 | Root decoder fuzz | Fuzz | Arbitrary bytes never decode to a root that refers outside the arena, repeats an epoch, or breaks ordering. |
-| Determinism, with history | Determinism | Two runs from the same image, with the same boots into the past, give byte-identical devices; a golden digest pins it across hosts. |
+| Determinism, with history | Determinism | Two runs from the same image, with the same boots into the past, give byte-identical live images, and byte-identical whole devices when no boot was killed or faulted; a golden digest pins it across hosts. |
 
 Any bug found during the milestone gets its own row before it is fixed.
 
@@ -297,11 +336,21 @@ Any bug found during the milestone gets its own row before it is fixed.
 Additions to the serial contract. Everything in Milestone 0's contract stays.
 
 - After the boot report, one line per retained epoch, oldest first:
-  `RETAIN <epoch> <parent> <counter>`.
+  `RETAIN <epoch> <parent> <counter>`. The last one is the newest epoch on the device.
 - `fw_cfg` item `opt/tardis/resume_epoch`. Absent: resume the newest. Present and
-  retained: `RESUME <epoch> <counter>` for that epoch. Present and not retained:
-  `NO SUCH EPOCH <epoch>`, then `HALT`. Like the halt knob, it must never influence
-  checkpoint bytes other than through the state it selects.
+  retained: `RESUME <epoch> <counter>` for that epoch. Present and not retained: the boot
+  report is `NO SUCH EPOCH <epoch>`, a third kind next to `RESUME` and
+  `NO VALID CHECKPOINT`; the `RETAIN` lines follow, then `HALT <newest>`. Like the halt
+  knob, it must never influence checkpoint bytes other than through the state it selects.
+- Three Milestone 0 properties are restated, because a boot into the past resumes below
+  the last `COMMIT` on purpose:
+  - *Epochs never regress* becomes: the newest epoch on the device (the last `RETAIN`)
+    never regresses, and no `COMMIT` epoch is ever repeated or below it.
+  - *Kill anywhere* becomes: the resumed counter is the counter that the `COMMIT` of the
+    resumed epoch announced, and the resumed epoch is the newest unless the boot named
+    another.
+  - The first `COMMIT` after a boot into epoch E may jump from E to one past the newest.
+    That is the only jump besides the one a `# COMMIT FAILED` line allows.
 - `# DAMAGED BLOCK ...` for a block that fails its hash.
 - K is a build-time setting, `TARDIS_K`, next to `TARDIS_N`.
 
@@ -309,14 +358,15 @@ Additions to the serial contract. Everything in Milestone 0's contract stays.
 
 | Crate | Change |
 |---|---|
-| `tardis-slot` | None intended. Its sources are touched only if a proof needs a stronger postcondition. |
+| `tardis-slot` | Its device model stops at the end of slot B: `sectors()` is twice the slot size, and the crash axioms range over that. `Geometry` and the device state gain an arena length, the axioms range over the whole device, and the slot proofs are verified again with the frame "a slot commit writes no arena sector". The slot protocol and the three assumptions do not change. |
 | `tardis-epoch` (new) | Root, delta, allocator, commit and recovery over `tardis-slot` and `BlockDevice`. Verified, `no_std`. |
 | `tardis-kernel` | The table task, delta commits through `tardis-epoch`, the retained list, the resume knob. |
 | `tardis-harness` | `RETAIN` parsing, the resume knob, arena damage, history-aware checkers, the model machine kept in step. |
 
 Build order:
 
-1. ADR 0002 with the chosen options.
+1. ADR 0002 with the chosen options. Then the device model of `tardis-slot` over the
+   whole device, with every Milestone 0 gate green again before anything else.
 2. `tardis-epoch` spec and proofs, lemmas 1 to 8.
 3. Host tests against the simulated tearing device, and the root decoder fuzz target.
 4. `tardis-epoch` exec code until proofs verify and host tests pass. Then lemma 9.
@@ -333,12 +383,35 @@ The house rules of Milestone 0 apply, with new newtypes `BlockNo` and `Retention
 |---|---|---|---|
 | 1 | Where older epochs live | (a) Roots in the two slots plus an arena of shared blocks. (b) A ring of K full-image slots, no deltas. (c) A chain of delta records. | (a). It is the only option that gives both retention and incremental writes without a log. (b) is far simpler and needs almost no new proof, but every commit still writes the whole store and space is K full copies. (c) is an append-only log that needs compaction, which the commandments forbid. **(a) widens "two slots and nothing else" to "two slots and an arena with no metadata"; this is the decision to look at hardest.** |
 | 2 | Retention policy | The last K, or thinning that keeps older epochs at growing distances | The last K, with K = 8 by default. Thinning is a swap of one pure function later. |
-| 3 | How a changed cell is found | Compare content hashes; page-table dirty bits; write-protect faults | Compare hashes. The delta is then a function of the two stores, which the determinism proof wants, and the hash is needed for the root anyway. Dirty bits are a later optimisation that must give the same delta. |
+| 3 | How a changed cell is found | Compare bytes with a copy of the parent store kept in kernel memory; compare hashes; page-table dirty bits; write-protect faults | Compare bytes. The delta is then exactly `delta_of`, a function of the two stores. Comparing hashes would need the assumption that a hash identifies its block, which Milestone 0 refused to make. The cost is one copy of the store in RAM. Dirty bits are a later optimisation that must give the same delta. |
 | 4 | Block size | One cell is one 4 KiB page in one block; or variable extents | One page, one block. Variable extents bring fragmentation, and with it the compaction the commandments forbid. |
 | 5 | What a commit after a boot into the past does | New epoch above all others with the old one as parent; refuse to commit (read-only past); drop the epochs after it | New epoch with a parent. Epochs then never regress, which Milestone 0 proved and tests, and nothing is destroyed by looking at the past. |
-| 6 | A block of the wanted epoch fails its hash | Resume the newest epoch that verifies whole and report every epoch skipped; or refuse to boot | Resume the newest whole epoch, loudly. A boot that named its epoch gets no substitute: it reports and halts. |
+| 6 | A block of the wanted epoch fails its hash | Resume the newest epoch that verifies whole and report every epoch skipped; or refuse to boot | Resume the newest whole epoch, loudly. A boot that named its epoch gets no substitute: it reports and halts. No epoch whole: `NO VALID CHECKPOINT` and `damaged`. |
 | 7 | Workload | The counter with a table of past values; or the bare counter | The table. With the bare counter every delta is the whole store and "incremental" is never exercised under QEMU. |
-| 8 | Where the verified code lives | A new crate over an untouched `tardis-slot`; or inside `tardis-slot` | A new crate. The Milestone 0 proofs stay closed and are used as lemmas. |
+| 8 | Where the verified code lives | A new crate `tardis-epoch` over `tardis-slot`, whose device model is widened to the whole device; or everything inside `tardis-slot` | A new crate. `tardis-slot` cannot stay untouched: its model has no sector past slot B. The change is confined to geometry and the device axioms, and its proofs are run again and then used as lemmas. |
+| 9 | Damage to a block that every epoch shares | Accept it and report it; or write every block twice (a mirrored arena) | Accept and report, for this milestone. It is bit rot, outside the crash model, and Milestone 0's tolerance of it was a side effect of full images. Mirroring doubles the arena and the block writes and can come later without a format change to the root beyond a second block number. **This is a real step down from Milestone 0 and yours to weigh.** |
+
+## Review of the first draft
+
+One adversarial review found ten problems in the first draft; the text above has them
+fixed. The three that would have been bugs:
+
+- The first draft wrote blocks before any flush. After a failed commit the next one would
+  have planned on a root that was not durable, and a crash could then return an older
+  root with an epoch destroyed. Fixed by steps 1 and 2 of the commit protocol.
+- It said `tardis-slot` would not change. That crate's device model ends at slot B.
+- Its retention claim counted acknowledged epochs. An epoch that reaches its commit
+  point without an acknowledgement takes a place in the K, so the claim was false after a
+  failed commit. J4 is restated.
+
+The others: no hash-identifies-block assumption (decision 3 changed from hashes to
+bytes), the serial properties that a boot into the past contradicts, determinism of the
+live image and not of free blocks, the weaker tolerance of bit rot (decision 9), a false
+lemma 1, the root encoding, and the missing RED rows.
+
+What held up under the same review: writing only blocks free in the good root, in every
+interleaving tried once the first fix is in; the space bound, which is sufficient and
+tight; and J7.
 
 ## Risks
 
@@ -352,9 +425,9 @@ The house rules of Milestone 0 apply, with new newtypes `BlockNo` and `Retention
 
 ## Definition of done
 
-- [ ] The eight open decisions are recorded in ADR 0002
+- [ ] The nine open decisions are recorded in ADR 0002
 - [ ] The Verus epoch model verifies, lemmas 1 to 9 proved, no `assume`, and no trusted assumption beyond Milestone 0's
-- [ ] Every Milestone 0 gate is still green, `tardis-slot`'s proofs included
+- [ ] Every Milestone 0 gate is still green, `tardis-slot`'s proofs over the widened device model included
 - [ ] Every test in the RED table exists and passes
 - [ ] Kill-anywhere with history has run at least 1,000 schedules without a failure
 - [ ] The determinism test with history passes on two separate hosts

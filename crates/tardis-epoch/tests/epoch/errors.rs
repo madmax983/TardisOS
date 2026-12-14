@@ -353,7 +353,6 @@ fn every_error_prints_a_distinct_message() {
         EpochError::ForeignRoot,
         EpochError::CellsMismatch,
         EpochError::BadCellLength,
-        EpochError::NoSpace,
         EpochError::EpochsExhausted,
         EpochError::BaseTooNew,
         EpochError::NotRetained(Epoch(5)),

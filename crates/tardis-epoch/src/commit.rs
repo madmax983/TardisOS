@@ -813,6 +813,7 @@ fn write_blocks<D: BlockDevice>(
         ),
     ensures
         final(dev).view().wf(),
+        final(dev).view().slot_sectors == old(dev).view().slot_sectors,
         r.0 is Ok ==> final(dev).view().pending.len() == 0,
         r.0 matches Err(e) ==> e is Device,
         g.0 ==> (r.0 is Ok ==> written(
@@ -843,6 +844,7 @@ fn write_blocks<D: BlockDevice>(
             (h, m0, s0, p_img, p, ds_in, m_in, stores) == g,
             dev.view().wf(),
             dev_fits(dev.view(), l),
+            dev.view().slot_sectors == old(dev).view().slot_sectors,
             forall|x: int|
                 0 <= x < writes@.len() ==> (#[trigger] writes@[x]).0 < l.blocks
                     && writes@[x].1@.len() == BLOCK_BYTES,
@@ -933,6 +935,7 @@ pub fn commit_epoch<D: BlockDevice>(
         final(dev).view().wf(),
         r matches Ok(c) ==> final(base)@ == (c.epoch, next@),
         r is Err ==> final(base)@ == old(base)@,
+        r matches Err(EpochError::Slot(e)) ==> !(e is TooLarge),
 {
     commit_epoch_traced(dev, layout, base, next, Ghost(vstd::pervasive::arbitrary())).0
 }
@@ -959,6 +962,7 @@ pub fn commit_epoch_traced<D: BlockDevice>(
         final(dev).view().wf(),
         r.0 matches Ok(c) ==> final(base)@ == (c.epoch, next@),
         r.0 is Err ==> final(base)@ == old(base)@,
+        r.0 matches Err(EpochError::Slot(e)) ==> !(e is TooLarge),
         hyp(layout@, old(dev).view(), m0, old(base)@) ==> finished(
             layout@,
             m0,
@@ -999,6 +1003,9 @@ pub fn commit_epoch_traced<D: BlockDevice>(
         },
     };
     let ghost p = plan_for(root, *base, next@);
+    proof {
+        crate::planner::lemma_checkpoint_fits_slot(l, p, root);
+    }
     // Step 2: what the plan was made from becomes durable, or nothing happens.
     if let Err(e) = dev.flush() {
         return (Err(EpochError::Device(e)), Ghost(untouched));

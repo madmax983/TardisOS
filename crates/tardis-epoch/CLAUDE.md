@@ -17,7 +17,7 @@ bites here too.
 | `proofs` | one lemma per step kind, lemma 4 to 7, the projection to `tardis-slot`'s run model |
 | `witness` | concrete image and trace; the negative control for the flush before planning |
 | `types` | `BlockNo`, `Retention` |
-| `layout` | `Layout`, `BLOCK_BYTES`/`BLOCK_SECTORS`, `block_lba`, the space check of `Layout::new` |
+| `layout` | `Layout`, `BLOCK_BYTES`/`BLOCK_SECTORS`, `block_lba`, `root_slot_bytes`, the space check of `Layout::new` |
 | `error` | `EpochError`, `Damage`; `Display` written by hand (no `thiserror` derive: it would need a Verus attribute) |
 | `entry` | `enc_entry`/`dec_entry` as specs, `lemma_dec_enc`, `lemma_enc_dec` |
 | `image` | `encode_entry`, `decode_entry`, `RootImage::decode`, `Snapshot` |
@@ -28,6 +28,7 @@ bites here too.
 | `commit` | `write_block`, `write_blocks`, `commit_epoch`, `commit_epoch_traced` |
 | `recover` | `read_root`, `read_epoch`, `recover_epoch` |
 | `refinement` | `refines`, `reachable`, `crash_ok`, lemma 9 `bytes_refine_epochs` |
+| `start` | `commit_hyp` where a chain of commits starts: `lemma_blank_hyp`, `lemma_boot_hyp`, `witness_blank_device` |
 
 ## Rules specific to this crate
 

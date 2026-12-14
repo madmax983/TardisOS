@@ -15,15 +15,17 @@ use crate::delta::delta_of;
 #[cfg(verus_only)]
 use crate::entry::{
     dec_entry, enc_entry, entry_codec, lemma_dec_enc, lemma_enc_dec, lemma_list_at, lemma_list_has,
-    lemma_parse_ref_bytes, ref_bytes, representable,
+    lemma_parse_ref_bytes, ref_bytes, representable, shadow,
 };
 use crate::error::EpochError;
 use crate::image::{encode_entry, BlockRef, EntryImage, RootImage, Snapshot};
 #[cfg(verus_only)]
 use crate::image::{lemma_root_view, ref_list, root_view, root_wf, snapshot_store};
-use crate::layout::{Layout, BLOCK_BYTES};
 #[cfg(verus_only)]
-use crate::layout::{LayoutView, MAX_SECTORS};
+use crate::layout::{
+    root_slot_bytes, LayoutView, ENTRY_CELL, ENTRY_FIXED, MAX_SECTORS, SLOT_CELL_OVERHEAD,
+};
+use crate::layout::{Layout, BLOCK_BYTES};
 #[cfg(verus_only)]
 use crate::plan::{Config, Plan};
 #[cfg(verus_only)]
@@ -37,13 +39,19 @@ use crate::types::BlockNo;
 use tardis_slot::algebra::{Store, Value};
 use tardis_slot::axioms::hash_exec;
 #[cfg(verus_only)]
+use tardis_slot::axioms::{hash, lemma_hash_len};
+#[cfg(verus_only)]
 use tardis_slot::codec::{
     ascending, cells_of, has_id, lemma_cells_of_store, lemma_cells_of_store_of, lemma_store_of_dom,
     store_of, CellList,
 };
 #[cfg(verus_only)]
+use tardis_slot::codec::{encode, encode_cells, encode_header, encode_store, header_fields};
+#[cfg(verus_only)]
 use tardis_slot::image::cells_view;
 use tardis_slot::{CellId, CheckpointImage, Epoch};
+#[cfg(verus_only)]
+use vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes;
 
 verus! {
 
@@ -627,6 +635,97 @@ pub proof fn lemma_root_fits(l: LayoutView, p: Plan, root: Option<RootImage>)
     } else {
         assert(p.good_root().entries.dom() =~= Set::empty());
     }
+}
+
+/// A cell list whose values all have `v` bytes encodes to `16 + v` bytes per cell.
+pub proof fn lemma_encode_cells_len(l: CellList, v: nat)
+    requires
+        forall|i: int| 0 <= i < l.len() ==> (#[trigger] l[i]).1.len() == v,
+    ensures
+        encode_cells(l).len() == l.len() * (SLOT_CELL_OVERHEAD as nat + v),
+    decreases l.len(),
+{
+    lemma_auto_spec_u64_to_from_le_bytes();
+    if l.len() > 0 {
+        let t = l.skip(1);
+        assert forall|i: int| 0 <= i < t.len() implies (#[trigger] t[i]).1.len() == v by {
+            assert(t[i] == l[i + 1]);
+        }
+        lemma_encode_cells_len(t, v);
+        let n = l.len();
+        assert(n * (16 + v) == (16 + v) + (n - 1) * (16 + v)) by (nonlinear_arith)
+            requires
+                n >= 1,
+        ;
+    }
+}
+
+/// An entry encodes to its fixed fields and 56 bytes for each of its cells.
+pub proof fn lemma_enc_entry_len(e: Entry)
+    ensures
+        enc_entry(e).len() == ENTRY_FIXED as nat + ENTRY_CELL as nat * e.cells.dom().len(),
+{
+    lemma_auto_spec_u64_to_from_le_bytes();
+    lemma_cells_of_store(shadow(e));
+    assert(shadow(e).dom() == e.cells.dom());
+}
+
+/// J5, the slot half: the checkpoint of every plan on a good root of the layout fits a
+/// slot of the layout. The new root has at most K entries, each over the layout's
+/// cells, so its encoding is at most `root_slot_bytes(K, S)` bytes, which
+/// `LayoutView::wf` bounds by the slot size.
+pub proof fn lemma_checkpoint_fits_slot(l: LayoutView, p: Plan, root: Option<RootImage>)
+    requires
+        l.wf(),
+        root matches Some(rt) ==> root_wf(rt@, l),
+        p.good == good_of(root),
+        p.store.dom() == l.config().cells,
+    ensures
+        encode(p.checkpoint(l.config())).len() <= l.slot_sectors * 512,
+{
+    let cfg = l.config();
+    lemma_root_fits(l, p, root);
+    lemma_config_wf(l);
+    let g = p.good_root();
+    let r = p.root(cfg);
+    let c = p.checkpoint(cfg);
+    let s = l.ids.len();
+    let v = ENTRY_FIXED as nat + ENTRY_CELL as nat * s;
+    // At most K entries.
+    lemma_last_k_basic(g.entries.dom().insert(p.epoch()), cfg.k);
+    assert(r.entries.dom() == p.kept(cfg));
+    assert(c.store.dom() == p.kept(cfg));
+    let m = c.store.dom().len();
+    assert(m <= l.k);
+    // Each of them over the layout's cells.
+    assert forall|ep: nat| #[trigger] c.store.dom().contains(ep) implies c.store[ep].len() == v by {
+        lemma_enc_entry_len(r.entries[ep]);
+        if ep != p.epoch() {
+            assert(r.entries[ep] == g.entries[ep]);
+            assert(g.entries[ep].cells.dom() == cfg.cells);
+        } else {
+            assert(r.entries[ep] == p.entry(cfg));
+            assert(p.entry(cfg).cells.dom() == p.store.dom());
+        }
+    }
+    let cl = cells_of(c.store);
+    lemma_cells_of_store(c.store);
+    assert forall|i: int| 0 <= i < cl.len() implies (#[trigger] cl[i]).1.len() == v by {
+        crate::alloc::lemma_cells_of_index(c.store, i);
+    }
+    lemma_encode_cells_len(cl, v);
+    // The header sector.
+    let payload = encode_store(c.store);
+    let fields = header_fields(c.epoch as u64, payload.len() as u64, hash(payload));
+    lemma_auto_spec_u64_to_from_le_bytes();
+    lemma_hash_len(payload);
+    lemma_hash_len(fields);
+    assert(encode_header(c.epoch as u64, payload).len() == 512);
+    assert(m * (16 + v) <= l.k * (16 + v)) by (nonlinear_arith)
+        requires
+            m <= l.k,
+    ;
+    assert(l.slot_sectors * 512 >= root_slot_bytes(l.k, s));
 }
 
 /// An empty root references no block.

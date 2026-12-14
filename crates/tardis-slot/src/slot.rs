@@ -444,6 +444,8 @@ fn plan_commit<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r: Resul
     ensures
         final(dev).view() == old(dev).view(),
         r matches Ok(plan) ==> plan_ok(plan, after_flush(old(dev).view()), next@) && next.wf(),
+        r matches Err(e) ==> (e is TooLarge ==> encode(next@).len() > old(dev).view().slot_sectors
+            * 512),
 {
     let ghost s0 = after_flush(dev.view());
     let ghost ss = s0.slot_sectors;
@@ -817,6 +819,8 @@ pub fn commit_traced<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r:
             ),
         r.0 is Ok ==> next.wf(),
         r.0 matches Err(e) ==> !(e is Device) ==> final(dev).view() == old(dev).view(),
+        r.0 matches Err(e) ==> (e is TooLarge ==> encode(next@).len() > old(dev).view().slot_sectors
+            * 512),
 {
     let ghost called = dev.view();
     let ghost untouched = seq![called];
@@ -931,6 +935,8 @@ pub fn commit_exec<D: BlockDevice>(dev: &mut D, next: &CheckpointImage) -> (r: R
         ),
         r is Ok ==> next.wf(),
         r matches Err(e) ==> !(e is Device) ==> final(dev).view() == old(dev).view(),
+        r matches Err(e) ==> (e is TooLarge ==> encode(next@).len() > old(dev).view().slot_sectors
+            * 512),
 {
     commit_traced(dev, next).0
 }

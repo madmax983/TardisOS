@@ -40,6 +40,13 @@ pub const SLOT_CELL_OVERHEAD: u64 = 16;
 /// `u64` (the bound of `tardis-slot`'s `DevState::wf`).
 pub const MAX_SECTORS: u64 = u64::MAX / 512;
 
+/// Bytes the encoding of a root of `k` entries of `cells` cells takes in a slot: the
+/// header sector, then for each entry `tardis-slot`'s id and length, the entry's fixed
+/// fields and its cells.
+pub open spec fn root_slot_bytes(k: nat, cells: nat) -> nat {
+    512 + k * (SLOT_CELL_OVERHEAD as nat + ENTRY_FIXED as nat + ENTRY_CELL as nat * cells)
+}
+
 /// A layout as the specifications see it.
 pub struct LayoutView {
     /// Sectors in one slot.
@@ -54,8 +61,8 @@ pub struct LayoutView {
 
 impl LayoutView {
     /// The geometry check: at least one epoch retained and one cell, strictly ascending
-    /// cell ids, an arena of at least `(K + 1) * S` blocks for `S` cells, and a device
-    /// whose byte offsets fit a `u64`.
+    /// cell ids, an arena of at least `(K + 1) * S` blocks for `S` cells, slots that hold
+    /// a root of K entries of `S` cells, and a device whose byte offsets fit a `u64`.
     pub open spec fn wf(self) -> bool {
         &&& self.k >= 1
         &&& self.ids.len() >= 1
@@ -65,6 +72,7 @@ impl LayoutView {
         &&& forall|i: int| 0 <= i < self.ids.len() ==> #[trigger] self.ids[i] <= u64::MAX
         &&& self.blocks >= (self.k + 1) * self.ids.len()
         &&& self.slot_sectors >= 1
+        &&& self.slot_sectors * 512 >= root_slot_bytes(self.k, self.ids.len())
         &&& 2 * self.slot_sectors + BLOCK_SECTORS as nat * self.blocks <= MAX_SECTORS as nat
     }
 
@@ -126,17 +134,26 @@ impl Layout {
 
     /// Slot sectors a root of `k` entries of `cells` cells needs: the header sector and
     /// the payload, each entry `16 + 24 + 56 * cells` bytes. `None` when that does not
-    /// fit a `u64`.
+    /// fit a `u64`. The fewest sectors that hold those bytes.
     #[must_use]
     pub fn required_slot_sectors(k: u64, cells: u64) -> (r: Option<u64>)
         ensures
-            r matches Some(n) ==> n >= 1,
+            r matches Some(n) ==> {
+                &&& n >= 1
+                &&& n as nat * 512 >= root_slot_bytes(k as nat, cells as nat)
+                &&& (n as nat - 1) * 512 < root_slot_bytes(k as nat, cells as nat)
+            },
     {
         let per_cell = mul(cells, ENTRY_CELL as u64)?;
         let per_entry = per_cell.checked_add(ENTRY_FIXED as u64 + SLOT_CELL_OVERHEAD)?;
         let payload = mul(k, per_entry)?;
         let bytes = payload.checked_add(512 + 511)?;
-        Some(bytes / 512)
+        let n = bytes / 512;
+        proof {
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(bytes as int, 512);
+            assert(root_slot_bytes(k as nat, cells as nat) == payload as nat + 512);
+        }
+        Some(n)
     }
 
     /// Checks a geometry against K and the cells of the store.
@@ -221,13 +238,11 @@ impl Layout {
                 );
             },
         }
-        match Self::required_slot_sectors(k.get(), n) {
-            Some(needed) => if ss < needed {
-                return Err(EpochError::SlotTooSmall { needed, available: ss });
-            },
-            None => {
-                return Err(EpochError::SlotTooSmall { needed: u64::MAX, available: ss });
-            },
+        let Some(slot_needed) = Self::required_slot_sectors(k.get(), n) else {
+            return Err(EpochError::SlotTooSmall { needed: u64::MAX, available: ss });
+        };
+        if ss < slot_needed {
+            return Err(EpochError::SlotTooSmall { needed: slot_needed, available: ss });
         }
         if ss > MAX_SECTORS / 4 || blocks > MAX_SECTORS / 2 / BLOCK_SECTORS {
             return Err(EpochError::GeometryTooLarge);
@@ -244,6 +259,11 @@ impl Layout {
             assert(blocks as nat >= (k@ + 1) * n);
             assert(v.k >= 1);
             assert(v.slot_sectors >= 1);
+            assert(v.slot_sectors * 512 >= root_slot_bytes(v.k, v.ids.len())) by (nonlinear_arith)
+                requires
+                    v.slot_sectors >= slot_needed,
+                    slot_needed as nat * 512 >= root_slot_bytes(v.k, v.ids.len()),
+            ;
             assert(2 * v.slot_sectors <= MAX_SECTORS as nat / 2);
             assert(BLOCK_SECTORS as nat * v.blocks <= MAX_SECTORS as nat / 2);
             assert(forall|i: int| 0 <= i < v.ids.len() ==> #[trigger] v.ids[i] <= u64::MAX);

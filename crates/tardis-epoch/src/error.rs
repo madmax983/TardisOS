@@ -61,8 +61,6 @@ pub enum EpochError {
     CellsMismatch,
     /// A cell value is not exactly one block long.
     BadCellLength,
-    /// Fewer free blocks than changed cells. An accepted layout never runs out.
-    NoSpace,
     /// The newest epoch on the device is `u64::MAX`; no later epoch exists.
     EpochsExhausted,
     /// The epoch to resume from is not older than the epoch the commit would get.
@@ -107,7 +105,6 @@ impl fmt::Display for EpochError {
             }
             Self::CellsMismatch => f.write_str("the store does not have the layout's cells"),
             Self::BadCellLength => f.write_str("a cell value is not exactly one block long"),
-            Self::NoSpace => f.write_str("fewer free blocks than changed cells"),
             Self::EpochsExhausted => f.write_str("no epoch after u64::MAX"),
             Self::BaseTooNew => {
                 f.write_str("the epoch resumed from is not older than the next epoch")

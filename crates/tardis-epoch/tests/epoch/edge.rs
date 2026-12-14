@@ -1,6 +1,6 @@
 //! RED rows "Fewer than K commits", "Epoch not retained", "Arena never fills", "Naming
-//! the newest epoch", "Abandoned commit" and "Retry after the resumed epoch aged out",
-//! on the simulated device.
+//! the newest epoch", "Abandoned commit", "Retry after the resumed epoch aged out" and
+//! "Root fits the smallest slot", on the simulated device.
 
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -360,4 +360,64 @@ fn a_retry_whose_resumed_epoch_aged_out_writes_every_cell() {
     // `check_device` reads every retained epoch back against the oracle.
     let root = check_device(&dev, &layout, &mut oracle).unwrap();
     assert_eq!(epochs_of(&root), vec![3, 4, 5]);
+}
+
+/// Sectors a slot needs for a root of `k` entries of `cells` cells, worked out here from
+/// the encodings rather than taken from `Layout`: the header sector, then for each entry
+/// `tardis-slot`'s 16 bytes of id and length, the 24 fixed bytes of the entry and 56
+/// bytes for each of its cells.
+const fn slot_sectors_by_hand(k: u64, cells: u64) -> u64 {
+    let bytes = 512 + k * (16 + 24 + 56 * cells);
+    bytes.div_ceil(512)
+}
+
+#[test]
+fn the_smallest_accepted_slot_holds_a_root_of_k_entries() {
+    for k in [1u64, 2, 3, 4, 5, 7, 8, 9, 16] {
+        for cells in 1..=48u64 {
+            let ids = crate::rig::cell_ids(cells);
+            let retention = tardis_epoch::Retention::new(k).unwrap();
+            let arena_sectors = tardis_epoch::Layout::required_arena_sectors(k, cells).unwrap();
+            let slot_sectors = slot_sectors_by_hand(k, cells);
+            // One sector less is refused: the check is not looser than the root.
+            let short = tardis_slot::Geometry {
+                slot_sectors: slot_sectors - 1,
+                arena_sectors,
+            };
+            assert!(
+                matches!(
+                    tardis_epoch::Layout::new(short, retention, ids.clone()),
+                    Err(EpochError::SlotTooSmall { .. })
+                ),
+                "K = {k}, S = {cells}: a slot of {} sectors must be refused",
+                slot_sectors - 1
+            );
+            // Exactly enough is accepted, and K + 1 commits of every cell all succeed,
+            // the last ones with K entries in the root.
+            let geometry = tardis_slot::Geometry {
+                slot_sectors,
+                arena_sectors,
+            };
+            let layout = tardis_epoch::Layout::new(geometry, retention, ids)
+                .unwrap_or_else(|e| panic!("K = {k}, S = {cells}: {e}"));
+            let mut dev = device(&layout);
+            let mut oracle = Oracle::default();
+            let mut base = Snapshot::blank();
+            let n = usize::try_from(cells).unwrap();
+            for i in 1..=k + 1 {
+                let seeds = vec![i; n];
+                if let Err(e) = commit(
+                    &mut dev,
+                    &layout,
+                    &mut base,
+                    &store(&layout, &seeds),
+                    &mut oracle,
+                ) {
+                    panic!("K = {k}, S = {cells}: commit {i} failed: {e}");
+                }
+            }
+            let root = check_device(&dev, &layout, &mut oracle).unwrap();
+            assert_eq!(root.entries().len() as u64, k);
+        }
+    }
 }

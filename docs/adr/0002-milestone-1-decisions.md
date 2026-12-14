@@ -164,7 +164,9 @@ to the new retained set. Thinning is a swap of that function later, with no form
 **Consequences.** An epoch that reached its commit point and was never acknowledged takes a
 place in the K (invariant J4 of the design doc). Space is bounded: with S cells, a geometry
 is accepted only if the arena has at least (K + 1) x S blocks and a slot holds a root of K
-maps of S cells, so a commit never fails for space.
+maps of S cells, so a commit never fails for space. Both halves are proved: the arena half
+by lemma 2 (`alloc_is_free_and_total`), the slot half by `planner::lemma_checkpoint_fits_slot`,
+which gives `commit_epoch` the postcondition that it never returns `SlotError::TooLarge`.
 
 ## 3. How a changed cell is found: compare bytes
 
@@ -292,8 +294,19 @@ Choices the decisions above left open, made while writing and verifying `tardis-
 - **Errors without `thiserror`.** `tardis-epoch` admits no Verus attribute at all, and
   the derive needs one to be used from verified code. `EpochError` and `Damage`
   implement `Display` and `core::error::Error` by hand.
-- **Page-sized cells only.** `Layout` checks that every cell value is exactly
-  `BLOCK_BYTES` (4096) long; block `b` is the 8 sectors from LBA `2 * slot_sectors + 8 b`.
+- **Page-sized cells only.** A commit refuses (`EpochError::BadCellLength`, before the
+  device is touched) any cell value that is not exactly `BLOCK_BYTES` (4096) long; block
+  `b` is the 8 sectors from LBA `2 * slot_sectors + 8 b`.
+
+- **`tardis-slot` says when it refuses for size.** `commit_exec` and `commit_traced`
+  gained one postcondition: `SlotError::TooLarge` only when the encoding of the checkpoint
+  is longer than a slot. The protocol and the three assumptions are unchanged. It is what
+  turns the slot half of the space bound into a statement about `commit_epoch`.
+- **Where a chain of commits starts.** The refinement half of `commit_epoch_traced` holds
+  under `commit_hyp`, and a commit re-establishes it. `start::lemma_blank_hyp` discharges
+  it on a quiescent device with no valid checkpoint, `start::lemma_boot_hyp` after a crash
+  anywhere in a commit, with the parent `recover_epoch` resumed; `start::witness_blank_device`
+  shows a concrete all-zero device meets the first.
 
 ## Trusted, and not covered by a proof
 

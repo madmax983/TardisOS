@@ -93,7 +93,7 @@ roots, together with the arena:
 | J2 | The new store is the resumed store with `delta_of` applied; a commit writes one block per changed cell and nothing else | `delta_apply`, `commit_reads_back`, `alloc_is_free_and_total` |
 | J3 | A commit writes only blocks the good root does not refer to | `alloc_is_free_and_total`, `commit_writes_only_free`, `retry_plans_on_durable` |
 | J4 | The good root holds the last K epochs that reached their commit point (became the durable root); every acknowledged epoch at least as new as a retained one is retained | `inv` (`sound`), `retention_window` |
-| J5 | With `(K + 1) * S` blocks, allocation always succeeds | `alloc_is_free_and_total`, `lemma_plan_fits` |
+| J5 | With `(K + 1) * S` blocks, allocation always succeeds; with slots of `root_slot_bytes(K, S)` bytes, the new root always fits a slot, so `commit_epoch` never returns `SlotError::TooLarge` | `alloc_is_free_and_total`, `lemma_plan_fits`, `lemma_checkpoint_fits_slot` |
 | J6 | The new root, the block writes and the checkpoint are functions of the good root, the resumed epoch, its store (what the live image reads) and the new store | `root_canonical`, `lemma_base_is_live` |
 | J7 | A commit after a boot into a retained epoch E has an epoch above every epoch that ever reached its commit point, and parent E | `past_boot_extends`, `epochs_never_regress` |
 
@@ -109,7 +109,7 @@ roots, together with the arena:
 | 6 | `retention_window` (on `tardis-slot`'s `ack_implies_durable`) | `proofs` |
 | 7 | `past_boot_extends`, `epochs_never_regress` (on `epochs_monotone`) | `proofs` |
 | 8 | `root_canonical`, `lemma_root_decodes`; at the byte level `lemma_dec_enc`, `lemma_enc_dec` | `plan`, `root`, `entry` |
-| 9 | `bytes_refine_epochs`; for the commit, the postcondition of `commit_epoch_traced` | `refinement`, `commit` |
+| 9 | `bytes_refine_epochs`; for the commit, the postcondition of `commit_epoch_traced`; where a chain of commits starts, `lemma_blank_hyp`, `lemma_boot_hyp` | `refinement`, `commit`, `start` |
 
 Lemma 9 states: from a device that refines a reachable machine state, after any crash the
 bytes decode to a root that is the good root of a reachable machine state satisfying the
@@ -117,6 +117,13 @@ invariant, and every retained epoch reads back from the arena as the store commi
 under it. The executable side of it is the verified postconditions of `read_root` (the
 decoded root is `rec_root` of the device) and `read_epoch` (the store read is `read` of
 the arena at the entry).
+
+The commit's half holds under `commit_hyp`, which every commit re-establishes. `start`
+discharges it where a chain starts: `lemma_blank_hyp` on a quiescent device with no valid
+checkpoint (the initial machine, empty parent), `lemma_boot_hyp` on the device a boot finds
+after a crash anywhere in a commit (the crashed machine state, with the parent
+`recover_epoch` resumed). `witness_blank_device` shows a concrete all-zero device meets the
+first, so the hypothesis is not vacuous.
 
 `witness` builds a concrete image and trace from a blank device (a commit, a failed
 commit, its retry) that meets the preconditions of the lemmas, and shows with

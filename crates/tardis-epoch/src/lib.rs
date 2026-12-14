@@ -42,6 +42,7 @@
 //! | [`commit`] | [`commit_epoch`] and [`commit_epoch_traced`], verified against the machine |
 //! | [`recover`] | [`read_root`], [`read_epoch`], [`recover_epoch`] |
 //! | [`refinement`] | Lemma 9 `bytes_refine_epochs`: the device's bytes refine the machine |
+//! | [`start`] | Where a chain of commits starts: a blank device and a boot after a crash meet the commit's hypothesis |
 //!
 //! # Trusted surface
 //!
@@ -78,6 +79,7 @@ pub mod recover;
 pub mod refinement;
 pub mod retain;
 pub mod root;
+pub mod start;
 pub mod steps;
 pub mod types;
 pub mod witness;

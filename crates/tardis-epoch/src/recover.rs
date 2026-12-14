@@ -162,6 +162,7 @@ pub fn read_root<D: BlockDevice>(dev: &mut D, layout: &Layout) -> (r: Result<
         },
         r matches Err(e) ==> e is Slot || e == EpochError::ForeignRoot || e
             == EpochError::GeometryMismatch,
+        r matches Err(EpochError::Slot(e)) ==> e is Device,
 {
     check_geometry(dev, layout)?;
     match recover_exec(dev) {

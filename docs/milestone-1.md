@@ -362,6 +362,7 @@ If lemma 9 fights back, simplify the root layout before adding proof machinery.
 | Arena never fills | Property | Over long random runs at the smallest accepted geometry, no commit fails for space. |
 | Root decoder fuzz | Fuzz | Arbitrary bytes never decode to a root that refers outside the arena, repeats an epoch, or breaks ordering. |
 | Determinism, with history | Determinism | Two runs from the same image, with the same boots into the past, give byte-identical live images, and byte-identical whole devices when no boot was killed or faulted; a golden digest pins it across hosts. |
+| Root fits the smallest slot | Regression shape | For K in {1, 2, 3, 4, 5, 7, 8, 9, 16} and 1 to 48 cells, a slot one sector smaller than a root of K entries needs (worked out in the test from the encodings) is refused, and at exactly that size K + 1 commits of every cell succeed. Found in review: the slot half of the space bound was outside every proof, and dropping `tardis-slot`'s 16 bytes per cell from `Layout::required_slot_sectors` still verified. Now proved too (`lemma_checkpoint_fits_slot`; `commit_epoch` never returns `SlotError::TooLarge`). |
 | Retry after the resumed epoch aged out | Regression shape | After a boot into the oldest retained epoch, a commit reaches its commit point unacknowledged (its last flush fails) and is retried in the same boot. The retry plans on a root that no longer retains the resumed epoch: it writes every cell, takes the resumed epoch as parent, and every retained epoch reads back. Found while proving step 4, where the model first assumed the resumed epoch was always in the good root. |
 
 Any bug found during the milestone gets its own row before it is fixed.
@@ -386,6 +387,7 @@ tearing device; the QEMU rows come with build steps 5 to 7.
 | Damaged slot, with history | `damage::damage_to_the_newer_slot_recovers_the_older_root_with_every_epoch` |
 | Arena never fills | `edge::the_arena_never_fills_at_the_smallest_geometry` |
 | Root decoder fuzz | `crates/tardis-epoch/fuzz` targets `decode_entry` and `decode_root`; on the host `codec::*` |
+| Root fits the smallest slot | `edge::the_smallest_accepted_slot_holds_a_root_of_k_entries` |
 | Retry after the resumed epoch aged out | `edge::a_retry_whose_resumed_epoch_aged_out_writes_every_cell` |
 
 `errors::*` covers every typed error (layouts, commits and recoveries refused, the device

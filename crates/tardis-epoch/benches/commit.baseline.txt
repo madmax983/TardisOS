@@ -1,0 +1,51 @@
+# iai-callgrind baseline for commit_epoch (benches/commit.rs)
+#
+# Command: cargo bench -p tardis-epoch --bench commit
+# Date: 2026-12-14
+# rustc 1.97.0 (2d8144b78 2026-07-07)
+# iai-callgrind 0.16.2, valgrind-3.22.0, blake3 1.8.9 (portable, no CPU dispatch)
+# Profile: bench (optimized), host x86_64-unknown-linux-gnu
+# Store: 64 page cells (256 KiB), K = 3, a device in memory that never fails.
+#
+# 'Instructions' is the deterministic figure to compare. The cache-hit lines
+# depend on the cache geometry valgrind detects on the host.
+#
+# An unchanged store still costs the read of the root and a byte compare of
+# every cell with the base; each changed cell adds 77,000 to 89,000 instructions
+# (one BLAKE3 hash of a page and eight sector writes).
+
+commit::delta_commit::commit first_commit_all_cells:blank()
+  Instructions:                     6879905
+  L1 Hits:                          9285462
+  LL Hits:                             9075
+  RAM Hits:                            8487
+  Total read+write:                 9303024
+  Estimated Cycles:                 9627882
+commit::delta_commit::commit unchanged:after_one_commit(0)
+  Instructions:                     2220221
+  L1 Hits:                          2857301
+  LL Hits:                             9690
+  RAM Hits:                             624
+  Total read+write:                 2867615
+  Estimated Cycles:                 2927591
+commit::delta_commit::commit one_cell_changed:after_one_commit(1)
+  Instructions:                     2309123
+  L1 Hits:                          2977476
+  LL Hits:                             9798
+  RAM Hits:                             739
+  Total read+write:                 2988013
+  Estimated Cycles:                 3052331
+commit::delta_commit::commit eight_cells_changed:after_one_commit(8)
+  Instructions:                     2852903
+  L1 Hits:                          3725095
+  LL Hits:                            10074
+  RAM Hits:                            1594
+  Total read+write:                 3736763
+  Estimated Cycles:                 3831255
+commit::delta_commit::commit all_cells_changed:after_one_commit(CELLS)
+  Instructions:                     7174110
+  L1 Hits:                          9666385
+  LL Hits:                            10226
+  RAM Hits:                            8435
+  Total read+write:                 9685046
+  Estimated Cycles:                10012740

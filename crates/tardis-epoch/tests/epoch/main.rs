@@ -11,6 +11,7 @@
 //! | `readback` | "Read back every epoch" |
 //! | `retry` | "Retry without a reboot, with an arena" |
 //! | `edge` | "Fewer than K commits", "Epoch not retained", "Arena never fills", "Naming the newest epoch", "Abandoned commit" |
+//! | `errors` | Every typed error: layouts, commits and recovery refused, and how each prints |
 //! | `damage` | "Damaged block", "No epoch is whole" (host), "Damaged slot, with history" |
 //!
 //! Test code may use `unwrap()` and `expect()`; Clippy only recognises `#[test]`
@@ -21,6 +22,7 @@ mod codec;
 mod damage;
 mod delta;
 mod edge;
+mod errors;
 mod readback;
 mod retry;
 mod rig;

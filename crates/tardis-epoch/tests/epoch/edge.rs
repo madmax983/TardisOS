@@ -1,5 +1,6 @@
 //! RED rows "Fewer than K commits", "Epoch not retained", "Arena never fills", "Naming
-//! the newest epoch" and "Abandoned commit", on the simulated device.
+//! the newest epoch", "Abandoned commit" and "Retry after the resumed epoch aged out",
+//! on the simulated device.
 
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -296,4 +297,67 @@ fn an_abandoned_commit_leaves_the_live_image_of_every_later_epoch_unchanged() {
         }
     }
     assert!(checked > 20, "only {checked} abandoned commits");
+}
+
+/// RED row "Retry after the resumed epoch aged out": a boot into the oldest retained
+/// epoch, a commit that reaches its commit point but is not acknowledged (its last
+/// flush fails), and a retry in the same boot. The failed commit's root becomes durable
+/// at the retry's first flush and no longer retains the epoch the boot resumed from, so
+/// the retry has no parent store on the device to share blocks with: it writes every
+/// cell, and every epoch still reads back.
+#[test]
+fn a_retry_whose_resumed_epoch_aged_out_writes_every_cell() {
+    let layout = layout(3, 3);
+    let mut dev = device(&layout);
+    let mut oracle = Oracle::default();
+    let mut base = Snapshot::blank();
+    for seeds in [[1, 2, 3], [1, 5, 3], [6, 5, 3]] {
+        commit(
+            &mut dev,
+            &layout,
+            &mut base,
+            &store(&layout, &seeds),
+            &mut oracle,
+        )
+        .unwrap();
+    }
+    let mut base = boot(&mut dev, &layout, Some(Epoch(1)), &mut oracle);
+    assert_eq!(base.epoch(), Epoch(1));
+    // The number of flushes in a commit, from a commit on a copy.
+    let flushes = {
+        let mut probe = dev.clone();
+        probe.clear_ops();
+        tardis_epoch::commit_epoch(
+            &mut probe,
+            &layout,
+            &mut base.clone(),
+            store(&layout, &[1, 2, 7]),
+        )
+        .unwrap();
+        probe
+            .ops()
+            .iter()
+            .filter(|op| matches!(op, crate::sim::Op::Flush))
+            .count()
+    };
+    dev.inject(Fault::Flush(flushes - 1));
+    let failed = store(&layout, &[1, 2, 7]);
+    assert!(commit(&mut dev, &layout, &mut base, &failed, &mut oracle).is_err());
+    assert_eq!(
+        base.epoch(),
+        Epoch(1),
+        "a failed commit leaves the base alone"
+    );
+    dev.clear_ops();
+    let retry = store(&layout, &[1, 2, 8]);
+    let done = commit(&mut dev, &layout, &mut base, &retry, &mut oracle).unwrap();
+    assert_eq!(done.epoch, Epoch(5));
+    assert_eq!(done.parent, Epoch(1));
+    assert_eq!(
+        done.blocks_written, 3,
+        "no retained parent store: every cell"
+    );
+    // `check_device` reads every retained epoch back against the oracle.
+    let root = check_device(&dev, &layout, &mut oracle).unwrap();
+    assert_eq!(epochs_of(&root), vec![3, 4, 5]);
 }

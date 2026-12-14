@@ -105,7 +105,10 @@
 //!
 //! # What "being written" means
 //!
-//! The ghost state of a device, `DevState`, records the contents as of the last
+//! The ghost state of a device, `DevState`, covers the whole device: both slots and the
+//! arena after them, which the layer above uses and this crate never writes. Its
+//! length may be 0. Assumptions 1 and 2 range over every sector of it; assumption 3
+//! is about the two header sectors only. The ghost state records the contents as of the last
 //! completed flush (`persisted`), the contents reads return (`current`), and every
 //! write issued since that flush (`pending`). A sector is being written, or *in
 //! flight*, while a write to it is pending. A crash may happen at any moment; the
@@ -169,9 +172,16 @@ pub open spec fn with_sector(bytes: Seq<u8>, lba: nat, data: Seq<u8>) -> Seq<u8>
 }
 
 /// Ghost state of a block device.
+///
+/// The device is two slots and then an arena: slot A at LBA 0, slot B at LBA
+/// `slot_sectors`, the arena from LBA `2 * slot_sectors` to the end. This crate writes
+/// only the slots; the arena belongs to the layer above. An arena of length 0 is the
+/// device of Milestone 0, two slots and nothing else.
 pub struct DevState {
-    /// Sectors in one slot. The device holds two slots: A at LBA 0, B right after.
+    /// Sectors in one slot.
     pub slot_sectors: nat,
+    /// Sectors in the arena after slot B. May be 0.
+    pub arena_sectors: nat,
     /// Contents as of the last flush that returned successfully.
     pub persisted: Seq<u8>,
     /// Contents that reads return now.
@@ -181,9 +191,14 @@ pub struct DevState {
 }
 
 impl DevState {
-    /// Number of sectors on the device.
+    /// Number of sectors on the device: both slots and the arena.
     pub open spec fn sectors(self) -> nat {
-        2 * self.slot_sectors
+        2 * self.slot_sectors + self.arena_sectors
+    }
+
+    /// Whether sector `lba` lies in the arena, after both slots.
+    pub open spec fn in_arena(self, lba: nat) -> bool {
+        2 * self.slot_sectors <= lba < self.sectors()
     }
 
     /// Whether sector `lba` is being written: a write to it is pending.
@@ -277,6 +292,7 @@ pub open spec fn after_write(s: DevState, lba: nat, data: Seq<u8>) -> DevState {
 /// predicate that is defined here could contradict the definition.
 pub open spec fn after_failed_write(s: DevState, t: DevState, lba: nat, data: Seq<u8>) -> bool {
     &&& t.slot_sectors == s.slot_sectors
+    &&& t.arena_sectors == s.arena_sectors
     &&& t.persisted == s.persisted
     &&& t.pending == s.pending.push((lba, data))
     &&& t.current.len() == s.current.len()
@@ -316,7 +332,8 @@ pub open spec fn crash_possible(s: DevState, c: Seq<u8>) -> bool {
 ///
 /// A sector with no pending write holds after the crash what it held at the last
 /// flush. Sectors that are in flight are not constrained here: each may hold its old
-/// contents, any of the data written to it, or an arbitrary mixture.
+/// contents, any of the data written to it, or an arbitrary mixture. The statement is
+/// about every sector of the device, the arena included, not only the slots.
 ///
 /// This is the standard sector-atomicity-free disk model. It excludes misdirected
 /// writes and media decay, which no two-slot scheme survives without redundancy the

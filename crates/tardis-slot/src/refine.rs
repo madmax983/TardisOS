@@ -138,13 +138,21 @@ pub open spec fn header_harmless(h: Seq<u8>, d0: Disk, t: Which) -> bool {
     }
 }
 
-/// What holds in every phase: the other slot is persisted as before the commit, and
-/// every pending write goes to the target slot.
+/// Whether sector `lba` of a device like `s0` lies outside the slot `t`: in the other
+/// slot or in the arena.
+pub open spec fn outside_target(s0: DevState, t: Which, lba: nat) -> bool {
+    lba < s0.sectors() && !in_slot(s0.slot_sectors, t, lba)
+}
+
+/// What holds in every phase: every sector outside the target (the other slot and the
+/// arena) is persisted as before the commit, and every pending write goes to the
+/// target slot.
 pub open spec fn frame(s0: DevState, s: DevState, t: Which) -> bool {
     &&& s.wf()
     &&& s.slot_sectors == s0.slot_sectors
+    &&& s.arena_sectors == s0.arena_sectors
     &&& forall|lba: nat|
-        in_slot(s0.slot_sectors, other(t), lba) ==> #[trigger] sector(s.persisted, lba) == sector(
+        outside_target(s0, t, lba) ==> #[trigger] sector(s.persisted, lba) == sector(
             s0.persisted,
             lba,
         )
@@ -239,7 +247,7 @@ pub proof fn lemma_get_decode(device: Seq<u8>, ss: nat, w: Which)
 pub proof fn lemma_slot_header(device: Seq<u8>, ss: nat, w: Which)
     requires
         ss >= 1,
-        device.len() == 2 * ss * 512,
+        device.len() >= 2 * ss * 512,
     ensures
         slot_bytes(device, ss, w).len() == ss * 512,
         slot_bytes(device, ss, w).subrange(0, 512) == sector(device, slot_base(ss, w)),
@@ -250,8 +258,8 @@ pub proof fn lemma_slot_header(device: Seq<u8>, ss: nat, w: Which)
 /// Two device images that agree on every sector of a slot agree on the slot.
 pub proof fn lemma_slot_bytes_by_sector(a: Seq<u8>, b: Seq<u8>, ss: nat, w: Which)
     requires
-        a.len() == 2 * ss * 512,
-        b.len() == 2 * ss * 512,
+        a.len() >= 2 * ss * 512,
+        b.len() >= 2 * ss * 512,
         forall|lba: nat| in_slot(ss, w, lba) ==> #[trigger] sector(a, lba) == sector(b, lba),
     ensures
         slot_bytes(a, ss, w) == slot_bytes(b, ss, w),
@@ -273,7 +281,7 @@ pub proof fn lemma_slot_bytes_by_sector(a: Seq<u8>, b: Seq<u8>, ss: nat, w: Whic
 /// A slot whose sectors hold the chunks of `enc` starts with exactly `enc`.
 pub proof fn lemma_slot_prefix(img: Seq<u8>, ss: nat, w: Which, enc: Seq<u8>)
     requires
-        img.len() == 2 * ss * 512,
+        img.len() >= 2 * ss * 512,
         enc.len() <= ss * 512,
         forall|j: nat|
             j < sectors_for(enc.len()) ==> #[trigger] sector(img, slot_base(ss, w) + j) == chunk(
@@ -390,6 +398,80 @@ pub proof fn lemma_crash_spares_other_slot(s0: DevState, s: DevState, c: Seq<u8>
     lemma_slot_bytes_by_sector(c, s0.persisted, ss, other(t));
     lemma_get_decode(c, ss, other(t));
     lemma_get_decode(s0.persisted, ss, other(t));
+}
+
+/// Assumption 1 for the arena: a crash during a commit leaves every arena sector exactly
+/// as it was persisted before the commit, because no write is ever pending to one.
+pub proof fn lemma_crash_spares_arena(s0: DevState, s: DevState, c: Seq<u8>, t: Which)
+    requires
+        s0.wf(),
+        frame(s0, s, t),
+        crash_model(s, c),
+    ensures
+        arena_kept(s0, c),
+{
+    let ss = s0.slot_sectors;
+    assert forall|lba: nat| s0.in_arena(lba) implies #[trigger] sector(c, lba) == sector(
+        s0.persisted,
+        lba,
+    ) by {
+        if s.in_flight(lba) {
+            let k = choose|k: int| 0 <= k < s.pending.len() && (#[trigger] s.pending[k]).0 == lba;
+            assert(in_slot(ss, t, s.pending[k].0));
+        }
+        assert(outside_target(s0, t, lba));
+        assert(sector(c, lba) == sector(s.persisted, lba));
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The arena is invisible to the slot layer
+// ---------------------------------------------------------------------------------------
+/// Whether two device images agree on every sector of both slots.
+pub open spec fn slots_agree(a: Seq<u8>, b: Seq<u8>, ss: nat) -> bool {
+    forall|lba: nat| lba < 2 * ss ==> #[trigger] sector(a, lba) == sector(b, lba)
+}
+
+/// The abstract disk depends only on the two slots: images that agree on every slot
+/// sector decode to the same disk, whatever their arenas hold. So `recover`, and with
+/// it the result of `recover_exec`, does not depend on the arena, and neither does
+/// anything the contract of `commit_exec` says about the slots.
+pub proof fn lemma_decode_ignores_arena(a: Seq<u8>, b: Seq<u8>, ss: nat)
+    requires
+        a.len() >= 2 * ss * 512,
+        b.len() >= 2 * ss * 512,
+        slots_agree(a, b, ss),
+    ensures
+        decode(a, ss) == decode(b, ss),
+{
+    assert forall|lba: nat| in_slot(ss, Which::A, lba) implies #[trigger] sector(a, lba) == sector(
+        b,
+        lba,
+    ) by {
+        assert(lba < 2 * ss);
+    }
+    assert forall|lba: nat| in_slot(ss, Which::B, lba) implies #[trigger] sector(a, lba) == sector(
+        b,
+        lba,
+    ) by {
+        assert(lba < 2 * ss);
+    }
+    lemma_slot_bytes_by_sector(a, b, ss, Which::A);
+    lemma_slot_bytes_by_sector(a, b, ss, Which::B);
+}
+
+/// `disk_of` of two well-formed device states with the same slot size depends only on
+/// their persisted slot sectors.
+pub proof fn lemma_disk_of_ignores_arena(s: DevState, s2: DevState)
+    requires
+        s.wf(),
+        s2.wf(),
+        s.slot_sectors == s2.slot_sectors,
+        slots_agree(s.persisted, s2.persisted, s.slot_sectors),
+    ensures
+        disk_of(s) == disk_of(s2),
+{
+    lemma_decode_ignores_arena(s.persisted, s2.persisted, s.slot_sectors);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -602,11 +684,26 @@ pub open spec fn commit_outcome(d0: Disk, d: Disk, next: Checkpoint) -> bool {
     ||| exists|t: Which| #[trigger] commit_pre(d0, t, next) && commit_step(d0, d, t, next)
 }
 
+/// Whether the image `c` holds every arena sector exactly as the device state `s0`
+/// persists it.
+pub open spec fn arena_kept(s0: DevState, c: Seq<u8>) -> bool {
+    forall|lba: nat| s0.in_arena(lba) ==> #[trigger] sector(c, lba) == sector(s0.persisted, lba)
+}
+
 /// Whether everything observable in device state `s` is a legal outcome of a commit of
-/// `next` that started from the device state `s0`.
+/// `next` that started from the device state `s0`, with the arena as `s0` persisted it.
 pub open spec fn crash_safe(s0: DevState, s: DevState, next: Checkpoint) -> bool {
     forall|c: Seq<u8>| #[trigger]
         observable(s, c) ==> commit_outcome(disk_of(s0), decode(c, s0.slot_sectors), next)
+            && arena_kept(s0, c)
+}
+
+/// Whether the device state `s` has the geometry of `s0` and no write pending to the
+/// arena.
+pub open spec fn spares_arena(s0: DevState, s: DevState) -> bool {
+    &&& s.slot_sectors == s0.slot_sectors
+    &&& s.arena_sectors == s0.arena_sectors
+    &&& forall|k: int| 0 <= k < s.pending.len() ==> !s0.in_arena((#[trigger] s.pending[k]).0)
 }
 
 /// One write request to sector `lba`, successful or failed.
@@ -638,12 +735,14 @@ pub open spec fn device_trace(trace: Seq<DevState>, first: DevState, last: DevSt
 /// state `s` when it returned, with `ok` saying whether it returned `Ok`.
 ///
 /// - Whatever is observable afterwards, after a crash or by reading the device back,
-///   is a legal outcome of the commit.
+///   is a legal outcome of the commit, and holds the arena exactly as before.
+/// - No write is left pending to the arena (`spares_arena`).
 /// - `Ok` is the acknowledgement: nothing is pending, the device persists `next` as the
 ///   checkpoint recovery returns, and its epoch is later than the one recovered before.
 pub open spec fn commit_post(s0: DevState, s: DevState, next: Checkpoint, ok: bool) -> bool {
     &&& s.wf()
     &&& s.slot_sectors == s0.slot_sectors
+    &&& spares_arena(s0, s)
     &&& crash_safe(s0, s, next)
     &&& ok ==> {
         &&& s.pending.len() == 0
@@ -661,6 +760,7 @@ pub open spec fn commit_post(s0: DevState, s: DevState, next: Checkpoint, ok: bo
 pub open spec fn commit_result(called: DevState, s: DevState, next: Checkpoint, ok: bool) -> bool {
     &&& s.wf()
     &&& s.slot_sectors == called.slot_sectors
+    &&& s.arena_sectors == called.arena_sectors
     &&& (s == called && !ok) || commit_post(after_flush(called), s, next, ok)
 }
 
@@ -737,10 +837,11 @@ pub proof fn lemma_in_commit_is_crash_safe(s0: DevState, s: DevState, t: Which, 
         disk_of(s0),
         decode(c, s0.slot_sectors),
         next,
-    ) by {
+    ) && arena_kept(s0, c) by {
         lemma_observable_obeys_model(s, c);
         lemma_model_refines_slots(s0, s, c, t, next);
         assert(commit_pre(disk_of(s0), t, next));
+        lemma_crash_spares_arena(s0, s, c, t);
     }
 }
 
@@ -774,7 +875,7 @@ pub proof fn lemma_quiescent_is_crash_safe(s0: DevState, next: Checkpoint)
         disk_of(s0),
         decode(c, s0.slot_sectors),
         next,
-    ) by {
+    ) && arena_kept(s0, c) by {
         lemma_observable_obeys_model(s0, c);
         assert forall|lba: nat| lba < s0.sectors() implies #[trigger] sector(c, lba) == sector(
             s0.persisted,
@@ -806,6 +907,7 @@ pub proof fn lemma_clear_write(s0: DevState, s: DevState, t: Which)
         s0.pending.len() == 0,
         s.wf(),
         s.slot_sectors == s0.slot_sectors,
+        s.arena_sectors == s0.arena_sectors,
         s.persisted == s0.persisted,
         s.pending == s0.pending.push((slot_base(s0.slot_sectors, t), zeros(512))),
     ensures
@@ -860,6 +962,7 @@ pub proof fn lemma_payload_write(
         phase_payload(s0, s, t),
         s2.wf(),
         s2.slot_sectors == s.slot_sectors,
+        s2.arena_sectors == s.arena_sectors,
         s2.persisted == s.persisted,
         s2.pending == s.pending.push((lba, data)),
         in_slot(s0.slot_sectors, t, lba),
@@ -885,7 +988,7 @@ pub proof fn lemma_payload_flushed(s0: DevState, s: DevState, t: Which, next: Ch
     requires
         phase_payload(s0, s, t),
         forall|lba: nat|
-            in_slot(s0.slot_sectors, other(t), lba) ==> #[trigger] sector(s.current, lba) == sector(
+            outside_target(s0, t, lba) ==> #[trigger] sector(s.current, lba) == sector(
                 s0.persisted,
                 lba,
             ),
@@ -906,6 +1009,7 @@ pub proof fn lemma_header_write(s0: DevState, s: DevState, s2: DevState, t: Whic
         s.pending.len() == 0,
         s2.wf(),
         s2.slot_sectors == s.slot_sectors,
+        s2.arena_sectors == s.arena_sectors,
         s2.persisted == s.persisted,
         s2.pending == s.pending.push((slot_base(s0.slot_sectors, t), chunk(encode(next), 0))),
     ensures
@@ -921,7 +1025,7 @@ pub proof fn lemma_header_flushed(s0: DevState, s: DevState, t: Which, next: Che
         fits(next, s0.slot_sectors),
         frame(s0, s, t),
         forall|lba: nat|
-            in_slot(s0.slot_sectors, other(t), lba) ==> #[trigger] sector(s.current, lba) == sector(
+            outside_target(s0, t, lba) ==> #[trigger] sector(s.current, lba) == sector(
                 s0.persisted,
                 lba,
             ),
@@ -1029,6 +1133,7 @@ pub proof fn lemma_trace_is_crash_safe(
         crash_safe(s0, last, next),
         last.wf(),
         last.slot_sectors == s0.slot_sectors,
+        spares_arena(s0, last),
 {
     assert forall|i: int| 0 <= i < trace.len() implies crash_safe(
         s0,
@@ -1038,6 +1143,11 @@ pub proof fn lemma_trace_is_crash_safe(
         lemma_in_commit_is_crash_safe(s0, trace[i], t, next);
     }
     assert(in_commit(s0, trace[trace.len() - 1], t, next));
+    assert forall|k: int| 0 <= k < last.pending.len() implies !s0.in_arena(
+        (#[trigger] last.pending[k]).0,
+    ) by {
+        assert(in_slot(s0.slot_sectors, t, last.pending[k].0));
+    }
 }
 
 // ---------------------------------------------------------------------------------------

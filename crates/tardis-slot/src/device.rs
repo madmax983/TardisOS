@@ -18,7 +18,9 @@ use crate::types::{Geometry, Lba};
 
 verus! {
 
-/// A device of 512-byte sectors holding two checkpoint slots.
+/// A device of 512-byte sectors holding two checkpoint slots and, after them, an arena
+/// of `Geometry::arena_sectors` sectors (possibly none). Reads and writes accept any
+/// LBA of the device, arena included.
 pub trait BlockDevice {
     /// The ghost state of the device: persisted contents, current contents and the
     /// writes still pending.
@@ -30,6 +32,7 @@ pub trait BlockDevice {
             self.view().wf(),
         ensures
             g.slot_sectors as nat == self.view().slot_sectors,
+            g.arena_sectors as nat == self.view().arena_sectors,
     ;
 
     /// Reads sector `lba`.

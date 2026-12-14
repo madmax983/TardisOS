@@ -33,8 +33,11 @@ const SECTOR: u64 = SECTOR_SIZE as u64;
 pub const DEFAULT_SLOT_SECTORS: u64 = parse_decimal(include_str!("../slot-sectors.txt"));
 
 /// The geometry of the images the harness and `scripts/make-disk.sh` create.
+///
+/// The images are two slots and nothing else: Milestone 0 has no arena.
 pub const DEFAULT_GEOMETRY: Geometry = Geometry {
     slot_sectors: DEFAULT_SLOT_SECTORS,
+    arena_sectors: 0,
 };
 
 /// Parses the decimal number in `slot-sectors.txt` at compile time. Anything but digits
@@ -64,7 +67,7 @@ const fn parse_decimal(text: &str) -> u64 {
     value
 }
 
-/// The geometry of an image file of `len` bytes.
+/// The geometry of an image file of `len` bytes: two slots that fill it, no arena.
 ///
 /// # Errors
 ///
@@ -76,6 +79,7 @@ pub fn geometry_for_len(len: u64) -> Result<Geometry> {
     );
     Ok(Geometry {
         slot_sectors: len / (2 * SECTOR),
+        arena_sectors: 0,
     })
 }
 
@@ -579,7 +583,10 @@ mod tests {
 
     use super::*;
 
-    const SMALL: Geometry = Geometry { slot_sectors: 8 };
+    const SMALL: Geometry = Geometry {
+        slot_sectors: 8,
+        arena_sectors: 0,
+    };
 
     fn checkpoint(epoch: u64, value: u64) -> CheckpointImage {
         CheckpointImage {
@@ -618,9 +625,17 @@ mod tests {
     fn slots_are_adjacent_and_cover_the_image() {
         assert_eq!(slot_range(SMALL, SlotId::A).unwrap(), 0..4096);
         assert_eq!(slot_range(SMALL, SlotId::B).unwrap(), 4096..8192);
-        assert!(slot_range(Geometry { slot_sectors: 0 }, SlotId::A).is_err());
+        assert!(slot_range(
+            Geometry {
+                slot_sectors: 0,
+                arena_sectors: 0,
+            },
+            SlotId::A
+        )
+        .is_err());
         let huge = Geometry {
             slot_sectors: u64::MAX / 512,
+            arena_sectors: 0,
         };
         assert!(slot_range(huge, SlotId::B).is_err());
     }
@@ -853,7 +868,14 @@ mod tests {
         std::fs::write(&path, [0; 100]).unwrap();
         assert!(DiskImage::open(&path).is_err());
         assert!(FileDevice::open(&path).is_err());
-        assert!(DiskImage::create_blank(&path, Geometry { slot_sectors: 0 }).is_err());
+        assert!(DiskImage::create_blank(
+            &path,
+            Geometry {
+                slot_sectors: 0,
+                arena_sectors: 0,
+            }
+        )
+        .is_err());
         assert!(DiskImage::create_blank(dir.path().join("no/such/dir.img"), SMALL).is_err());
         assert!(inspect_bytes(&[0; 100], SMALL).is_err());
 

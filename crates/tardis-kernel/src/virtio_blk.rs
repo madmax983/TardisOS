@@ -427,8 +427,10 @@ impl VirtioBlk {
 
 impl BlockDevice for VirtioBlk {
     fn geometry(&self) -> Geometry {
+        // The Milestone 0 layout: the device is two slots and has no arena.
         Geometry {
             slot_sectors: self.capacity.0 / 2,
+            arena_sectors: 0,
         }
     }
 

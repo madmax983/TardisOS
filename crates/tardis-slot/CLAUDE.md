@@ -21,6 +21,11 @@ Read `README.md` in this directory first. It has the verify, build and test comm
 - Do not add an axiom about the hash. It is an uninterpreted function on purpose; an
   injectivity axiom is false and makes every proof worthless. See the module docs of
   `src/axioms.rs`.
+- The device model covers the whole device: two slots, then an arena (possibly empty)
+  that belongs to the layer above. The slot code must never read or write an arena
+  sector; `commit_post` (`spares_arena`, `arena_kept` in `crash_safe`) and
+  `lemma_decode_ignores_arena` are the frame `tardis-epoch` builds on, and
+  `tests/slot/arena.rs` checks it on the simulated device.
 - The crate must keep building three ways: under Verus, with plain stable `cargo` on the
   host, and `no_std` for `x86_64-unknown-none`.
 

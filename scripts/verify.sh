@@ -68,7 +68,7 @@ result=$(grep -E 'verification results:: [0-9]+ verified, [0-9]+ errors' "$log" 
 if [[ ! "$result" =~ ::\ ([0-9]+)\ verified,\ 0\ errors ]]; then
     fail "no clean verification result for tardis-slot (got: ${result:-nothing})"
 fi
-# The crate has 168 verified items. The floor is a little below that, so that removing
+# The crate has 171 verified items. The floor is a little below that, so that removing
 # a few helper lemmas does not need an edit here but losing a module does.
 if (( BASH_REMATCH[1] < 160 )); then
     fail "only ${BASH_REMATCH[1]} items verified; expected the whole crate (at least 160)"

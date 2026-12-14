@@ -192,8 +192,21 @@ pub proof fn lemma_crash_axioms_have_a_model(s: DevState, c: Seq<u8>, lba: nat)
 pub open spec fn blank_device() -> DevState {
     DevState {
         slot_sectors: 1,
+        arena_sectors: 0,
         persisted: zeros(2 * SECTOR_SIZE as nat),
         current: zeros(2 * SECTOR_SIZE as nat),
+        pending: Seq::empty(),
+    }
+}
+
+/// A well-formed device state with an arena exists: one sector per slot and one arena
+/// sector, all zero, nothing pending.
+pub open spec fn arena_device() -> DevState {
+    DevState {
+        slot_sectors: 1,
+        arena_sectors: 1,
+        persisted: zeros(3 * SECTOR_SIZE as nat),
+        current: zeros(3 * SECTOR_SIZE as nat),
         pending: Seq::empty(),
     }
 }
@@ -219,6 +232,8 @@ pub proof fn witness_crash_model(s: DevState, lba: nat, data: Seq<u8>)
         data.len() == SECTOR_SIZE,
     ensures
         blank_device().wf(),
+        arena_device().wf(),
+        arena_device().in_arena(2),
         after_write(s, lba, data).wf(),
         crash_model(after_write(s, lba, data), s.persisted),
         crash_model(after_write(s, lba, data), after_write(s, lba, data).current),
@@ -269,6 +284,15 @@ pub proof fn witness_crash_model(s: DevState, lba: nat, data: Seq<u8>)
             b.current,
             k,
         ) == sector(b.persisted, k) by {}
+    }
+    let a = arena_device();
+    assert(a.wf()) by {
+        lemma_quiescent_reads_intact(a, 0);
+        lemma_quiescent_reads_intact(a, a.slot_sectors);
+        assert forall|k: nat| k < a.sectors() && !a.in_flight(k) implies #[trigger] sector(
+            a.current,
+            k,
+        ) == sector(a.persisted, k) by {}
     }
 }
 

@@ -70,7 +70,7 @@ cd crates/tardis-slot && cargo +nightly fuzz run decode_slot_rehashed  # hashes 
 
 | Module | Contents |
 |---|---|
-| `sim` | `SimDevice`: buffers unflushed writes; a crash keeps or drops each, tears it at a byte offset or over a window of bytes, mixes it byte by byte with the old contents, or replaces it with garbage; injects read, write and flush errors; cuts power after n requests |
+| `sim` | `SimDevice` (two slots, then an optional arena): buffers unflushed writes; a crash keeps or drops each, tears it at a byte offset or over a window of bytes, mixes it byte by byte with the old contents, or replaces it with garbage; injects read, write and flush errors; cuts power after n requests |
 | `oracle` | Plain-Rust encoder, decoder and `recover`, sharing no code with the crate |
 | `strategies`, `driver` | proptest generators, and the runner for commit/crash schedules |
 | `sim_self_test` | Tests of the device and the oracle themselves |
@@ -80,6 +80,7 @@ cd crates/tardis-slot && cargo +nightly fuzz run decode_slot_rehashed  # hashes 
 | `damage` | Damage to one slot, to both, and commits after damage |
 | `io_errors` | Every read, write and flush failing in turn |
 | `regress` | One test per defect found in review: abandoned headers reassembled by two tears, a retry without a reboot, a geometry that overflows |
+| `arena` | Milestone 1's arena after the slots: never read or written by the slot code, left as it was by a crash at any step of a commit, ignored by recovery; an empty arena behaves as Milestone 0 |
 
 The rows of the RED table in [`docs/milestone-0.md`](../../docs/milestone-0.md) that are
 host tests of this crate (`cargo test -p tardis-slot`, names as in `tests/slot`):

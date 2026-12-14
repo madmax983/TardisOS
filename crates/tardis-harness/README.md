@@ -156,7 +156,7 @@ of the transcript.
 | Halt knob after a boot into the past | `history::the_halt_knob_after_a_boot_into_the_past` |
 | Naming the newest epoch | `history::naming_the_newest_changes_no_bytes` |
 | Abandoned commit | `history::an_abandoned_commit_changes_no_live_bytes` |
-| Damaged block, No epoch is whole | `history::a_damaged_block_is_reported` |
+| Damaged block, No epoch is whole, RETAIN lines over a damaged root | `history::a_damaged_block_is_reported` |
 | Damaged slot, with history | `history::a_damaged_slot_keeps_the_history` |
 | Determinism, with history | `determinism::golden_history` |
 
@@ -183,7 +183,7 @@ scenario was written for is shown there by a model machine that has it
 `boot-writes-sector-0`, `spurious-commit-failure`, and for history
 `retain-wrong-counter`, `retain-wrong-parent`, `retain-only-newest`, `keep-one-more`,
 `ignore-resume-knob`, `fall-back-to-newest`, `resume-newest-store`,
-`rewrite-every-cell`, `write-in-place` and `silent-damage`.
+`rewrite-every-cell`, `write-in-place`, `silent-damage` and `no-retain-after-damage`.
 
 The model machine commits and recovers through `tardis-epoch` as the kernel does: a
 store of nine one-block cells (a state page with the counter, and table pages that

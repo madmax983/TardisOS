@@ -564,6 +564,19 @@ async fn a_machine_that_hides_damage_is_caught() {
     assert!(message.contains("DAMAGED BLOCK"), "{message}");
 }
 
+#[tokio::test]
+async fn a_machine_that_lists_nothing_after_a_damaged_root_is_caught() {
+    let message = fails_with("no-retain-after-damage", &[], |rig, dir| async move {
+        scenarios::a_damaged_block_is_reported(&rig, &dir).await
+    })
+    .await;
+    assert!(
+        message.contains("block shared by every epoch")
+            && message.contains("expected a RETAIN line or a DAMAGED BLOCK line"),
+        "{message}"
+    );
+}
+
 // ---------------------------------------------------------------------------------------
 // The kill campaign: log, resume, environment
 // ---------------------------------------------------------------------------------------

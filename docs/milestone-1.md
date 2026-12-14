@@ -364,6 +364,7 @@ If lemma 9 fights back, simplify the root layout before adding proof machinery.
 | Determinism, with history | Determinism | Two runs from the same image, with the same boots into the past, give byte-identical live images, and byte-identical whole devices when no boot was killed or faulted; a golden digest pins it across hosts. |
 | Root fits the smallest slot | Regression shape | For K in {1, 2, 3, 4, 5, 7, 8, 9, 16} and 1 to 48 cells, a slot one sector smaller than a root of K entries needs (worked out in the test from the encodings) is refused, and at exactly that size K + 1 commits of every cell succeed. Found in review: the slot half of the space bound was outside every proof, and dropping `tardis-slot`'s 16 bytes per cell from `Layout::required_slot_sectors` still verified. Now proved too (`lemma_checkpoint_fits_slot`; `commit_epoch` never returns `SlotError::TooLarge`). |
 | Retry after the resumed epoch aged out | Regression shape | After a boot into the oldest retained epoch, a commit reaches its commit point unacknowledged (its last flush fails) and is retried in the same boot. The retry plans on a root that no longer retains the resumed epoch: it writes every cell, takes the resumed epoch as parent, and every retained epoch reads back. Found while proving step 4, where the model first assumed the resumed epoch was always in the good root. |
+| RETAIN lines over a damaged root | Regression shape | Every boot over a damaged image lists each epoch of the root with a `RETAIN` line (its parent and its `COMMIT` counter), or with a `# DAMAGED BLOCK` line that says it has none, also after `NO VALID CHECKPOINT`; the first commit of a fresh start over a damaged root is one past the newest listed epoch. Found in review: `check_retained` judges the listing only after `RESUME` or `NO SUCH EPOCH`, and the damage scenario did not check it, so a kernel that skipped the listing after a fresh start over a damaged root passed every QEMU test. |
 
 Any bug found during the milestone gets its own row before it is fixed.
 
@@ -413,6 +414,7 @@ untouched where promised).
 | Abandoned commit | `history::an_abandoned_commit_changes_no_live_bytes` |
 | No epoch is whole | `history::a_damaged_block_is_reported`, its third case |
 | Damaged block | `history::a_damaged_block_is_reported` |
+| RETAIN lines over a damaged root | `history::a_damaged_block_is_reported`: the listing in all three cases, and `check_boot_shape` on the third; on the model machine, `a_machine_that_lists_nothing_after_a_damaged_root_is_caught` (`no-retain-after-damage`) |
 | Damaged slot, with history | `history::a_damaged_slot_keeps_the_history` |
 | Determinism, with history | `determinism::golden_history`: two runs with a boot into the past, and the digest of the live image in `tests/golden/live-with-history.txt` |
 

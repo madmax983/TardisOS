@@ -23,10 +23,11 @@ use tardis_harness::check::COMMIT_FAILED;
 use tardis_harness::image::{blocks_of, ensure_no_checkpoint, slot_range};
 use tardis_harness::session::classify_landing;
 use tardis_harness::{
-    check_all, check_epochs_monotone, check_no_failed_commits, read_write_log, BootEnd,
-    BootRequest, BootSession, BootTranscript, CheckOptions, Counter, Damage, DiskFault, DiskImage,
-    EventKind, KillLanding, KillPlan, KillSchedule, Region, ScheduleLog, ScheduleOutcome,
-    ScheduleShape, Seed, SerialEvent, SlotDigests, Violation, DEFAULT_GEOMETRY, DEFAULT_RETENTION,
+    check_all, check_boot_shape, check_epochs_monotone, check_no_failed_commits, read_write_log,
+    BootEnd, BootRequest, BootSession, BootTranscript, CheckOptions, Counter, Damage, DiskFault,
+    DiskImage, EventKind, KillLanding, KillPlan, KillSchedule, Region, ScheduleLog,
+    ScheduleOutcome, ScheduleShape, Seed, SerialEvent, SlotDigests, Violation, DEFAULT_GEOMETRY,
+    DEFAULT_RETENTION,
 };
 use tardis_slot::codec::SECTOR_SIZE;
 use tardis_slot::{CellId, Epoch, SlotId};
@@ -1729,6 +1730,48 @@ pub async fn every_retained_epoch_reads_back(rig: &Rig, dir: &Path) -> Result<()
     Ok(())
 }
 
+/// The `RETAIN` lines of a boot over a damaged image, which the checkers cannot judge:
+/// one for each epoch of `entries` (the root the boot recovered), oldest first, unless a
+/// `# DAMAGED BLOCK` line says that the epoch has no `RETAIN` line because its state
+/// page is what was damaged. Each line carries the parent the root records and the
+/// counter of the epoch's `COMMIT` in `straight`, a run one epoch after the other from
+/// a blank image. `what` names the boot in the error.
+fn ensure_listed_over_damage(
+    boot: &BootTranscript,
+    entries: &[EntryImage],
+    straight: &[(Epoch, Counter)],
+    what: &str,
+) -> Result<()> {
+    let mut expected = Vec::new();
+    for entry in entries {
+        let epoch = entry.epoch;
+        let unlisted =
+            format!("in epoch {epoch} fails its check; epoch {epoch} has no RETAIN line");
+        if boot
+            .diagnostics()
+            .any(|text| text.starts_with("DAMAGED BLOCK") && text.contains(&unlisted))
+        {
+            continue;
+        }
+        let (_, counter) = straight
+            .iter()
+            .find(|(committed, _)| *committed == epoch)
+            .with_context(|| format!("{what}: epoch {epoch} was never committed"))?;
+        expected.push((epoch.0, entry.parent.0, *counter));
+    }
+    ensure!(
+        listed(boot) == expected,
+        "{what}: expected a RETAIN line or a DAMAGED BLOCK line that says it has none for \
+         each of the epochs {:?}, listed as {expected:?}: {}",
+        entries
+            .iter()
+            .map(|entry| entry.epoch.0)
+            .collect::<Vec<_>>(),
+        boot.summary()
+    );
+    Ok(())
+}
+
 /// A block of the image that exactly the epochs `pick` selects refer to, among the
 /// blocks of the entries.
 fn block_referred_by(
@@ -1752,6 +1795,9 @@ fn block_referred_by(
 ///    halts.
 /// 3. A block every epoch refers to: `NO VALID CHECKPOINT`, a `damaged` line, a fresh
 ///    start whose first commit is one past the newest epoch.
+///
+/// Every case also checks the `RETAIN` lines (`ensure_listed_over_damage`), which
+/// `check_retained` does not judge after `NO VALID CHECKPOINT`.
 pub async fn a_damaged_block_is_reported(rig: &Rig, dir: &Path) -> Result<()> {
     const NEWEST: u64 = 3;
     let (session, first) = committed(rig, dir, "block-base.img", NEWEST).await?;
@@ -1793,6 +1839,12 @@ pub async fn a_damaged_block_is_reported(rig: &Rig, dir: &Path) -> Result<()> {
          DAMAGED BLOCK line and no run: {}",
         named.summary()
     );
+    ensure_listed_over_damage(
+        &named,
+        &entries,
+        &straight,
+        "epoch {NEWEST} named and damaged",
+    )?;
     ensure_halted(&named, Epoch(NEWEST))?;
 
     let boot = damaged
@@ -1812,6 +1864,7 @@ pub async fn a_damaged_block_is_reported(rig: &Rig, dir: &Path) -> Result<()> {
         "expected RESUME {epoch} {counter}, the newest whole epoch: {}",
         boot.summary()
     );
+    ensure_listed_over_damage(&boot, &entries, &straight, "the newest epoch damaged")?;
     ensure_commits(&boot, NEWEST + 1, NEWEST + 1)?;
     ensure_halted(&boot, Epoch(NEWEST + 1))?;
     ensure_no_failed_commits(&boot)?;
@@ -1820,13 +1873,26 @@ pub async fn a_damaged_block_is_reported(rig: &Rig, dir: &Path) -> Result<()> {
         "the commit after skipping epoch {NEWEST} does not have epoch {epoch} as parent"
     );
 
+    a_shared_block_leaves_no_epoch_whole(rig, &session, &entries, &straight, Epoch(NEWEST)).await
+}
+
+/// The third case of [`a_damaged_block_is_reported`]: damage to a block every epoch of
+/// `entries` refers to, on a copy of the image of `session`, whose straight run
+/// `straight` committed up to epoch `newest`.
+async fn a_shared_block_leaves_no_epoch_whole(
+    rig: &Rig,
+    session: &BootSession,
+    entries: &[EntryImage],
+    straight: &[(Epoch, Counter)],
+    newest: Epoch,
+) -> Result<()> {
     let shared =
-        block_referred_by(&entries, |_| true).context("no block every retained epoch refers to")?;
-    let disk = copy_of(&session, "block-shared.img")?;
+        block_referred_by(entries, |_| true).context("no block every retained epoch refers to")?;
+    let disk = copy_of(session, "block-shared.img")?;
     disk.corrupt_block(shared, Damage::Flip)?;
     let shared_session = rig.session(disk);
     let boot = shared_session
-        .boot(&BootRequest::halt_after(Epoch(NEWEST + 1)))
+        .boot(&BootRequest::halt_after(Epoch(newest.0 + 1)))
         .await?;
     ensure_fresh_start(&boot)?;
     ensure!(
@@ -1843,9 +1909,21 @@ pub async fn a_damaged_block_is_reported(rig: &Rig, dir: &Path) -> Result<()> {
         entries.len(),
         boot.summary()
     );
-    ensure_commits(&boot, NEWEST + 1, NEWEST + 1)?;
-    ensure_halted(&boot, Epoch(NEWEST + 1))?;
-    ensure_no_failed_commits(&boot)
+    ensure_listed_over_damage(&boot, entries, straight, "a block shared by every epoch")?;
+    ensure_commits(&boot, newest.0 + 1, newest.0 + 1)?;
+    ensure_halted(&boot, Epoch(newest.0 + 1))?;
+    ensure_no_failed_commits(&boot)?;
+    // A block every epoch shares is never a state page, which every commit changes, so
+    // the newest epoch is listed and the boot's shape can be judged: its first commit
+    // is one past the newest `RETAIN` line.
+    let violations = check_boot_shape(std::slice::from_ref(&boot));
+    ensure!(
+        violations.is_empty(),
+        "a block shared by every epoch: violations: {}; boot: {}",
+        list(&violations),
+        boot.summary()
+    );
+    Ok(())
 }
 
 /// Damage to the newer slot recovers the older root, and every epoch of it still reads

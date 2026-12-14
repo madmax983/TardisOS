@@ -136,11 +136,15 @@ pub enum ModelFault {
     WriteInPlace,
     /// Print no `# DAMAGED BLOCK` line: damage the boot steps around goes unreported.
     SilentDamage,
+    /// After `NO VALID CHECKPOINT` over a root none of whose epochs reads back whole,
+    /// print no `RETAIN` line, as a kernel that drops the root of a fresh start before
+    /// listing it does. The first commit is still one past the newest epoch.
+    NoRetainAfterDamage,
 }
 
 impl ModelFault {
     /// Every fault.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::ForgetCheckpoint,
         Self::EarlyAck,
         Self::AckFailedCommit,
@@ -160,6 +164,7 @@ impl ModelFault {
         Self::RewriteEveryCell,
         Self::WriteInPlace,
         Self::SilentDamage,
+        Self::NoRetainAfterDamage,
     ];
 
     /// The name of the fault in [`MODEL_FAULT_ENV`].
@@ -185,6 +190,7 @@ impl ModelFault {
             Self::RewriteEveryCell => "rewrite-every-cell",
             Self::WriteInPlace => "write-in-place",
             Self::SilentDamage => "silent-damage",
+            Self::NoRetainAfterDamage => "no-retain-after-damage",
         }
     }
 }
@@ -751,20 +757,28 @@ impl<W: Write> Model<'_, W> {
                     )?;
                     return self.refuse(&root).map(Err);
                 }
-                let newest = root.newest();
-                say(
-                    self.serial,
-                    format!(
-                        "DISK DAMAGED: none of the {} retained epochs reads back whole; the \
-                         task starts from counter 0 and its first commit is epoch {}",
-                        root.entries().len(),
-                        newest.0 + 1
-                    ),
-                )?;
-                self.list_retained(&root)?;
-                Ok(Ok(fresh(newest)))
+                self.fresh_over_damage(&root)?;
+                Ok(Ok(fresh(root.newest())))
             }
         }
+    }
+
+    /// Says that no epoch of `root` reads back whole and lists them, before a fresh start
+    /// whose first commit is one past the newest.
+    fn fresh_over_damage(&mut self, root: &RootImage) -> Result<()> {
+        say(
+            self.serial,
+            format!(
+                "DISK DAMAGED: none of the {} retained epochs reads back whole; the task \
+                 starts from counter 0 and its first commit is epoch {}",
+                root.entries().len(),
+                root.newest().0 + 1
+            ),
+        )?;
+        if self.config.has(ModelFault::NoRetainAfterDamage) {
+            return Ok(());
+        }
+        self.list_retained(root)
     }
 
     /// Writes the cells of `store` that differ from `base` into the blocks the parent's

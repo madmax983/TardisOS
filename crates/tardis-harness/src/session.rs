@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use tardis_slot::Epoch;
+use tardis_slot::{Epoch, SlotId};
 use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
 
-use crate::image::{inspect_bytes, DiskImage, SlotState};
+use crate::image::{arena_range, inspect_bytes, slot_range, DiskImage, SlotState};
 use crate::kill::{KillPlan, KillSchedule, KillTracker, DISK_POLL};
 use crate::qemu::{
     default_iso_path, default_qemu_program, ensure_iso_exists, DiskFault, QemuConfig,
@@ -126,7 +126,7 @@ pub enum KillLanding {
     /// checkpoint on it was acknowledged.
     BetweenCommits,
     /// Inside a commit, before its commit point: a slot the boot wrote does not hold a
-    /// valid checkpoint.
+    /// valid checkpoint, or the boot wrote arena blocks and neither slot.
     BeforeCommitPoint,
     /// After the commit point and before the acknowledgement: the image holds an epoch
     /// later than any the boot reported or acknowledged.
@@ -148,11 +148,22 @@ pub fn classify_landing(
     let report = inspect_bytes(after, geometry)?;
     inspect_bytes(before, geometry).context("the image before the boot")?;
     // Both are images of `geometry`, so they have the same length.
-    let half = after.len() / 2;
+    let part = |range: std::ops::Range<u64>| -> Result<std::ops::Range<usize>> {
+        Ok(usize::try_from(range.start)?..usize::try_from(range.end)?)
+    };
+    let (a, b) = (
+        part(slot_range(geometry, SlotId::A)?)?,
+        part(slot_range(geometry, SlotId::B)?)?,
+    );
+    let arena = part(arena_range(geometry)?)?;
+    let changed = |range: &std::ops::Range<usize>| before[range.clone()] != after[range.clone()];
     let written_and_invalid = |state: SlotState, changed: bool| state.epoch().is_none() && changed;
-    if written_and_invalid(report.a, before[..half] != after[..half])
-        || written_and_invalid(report.b, before[half..] != after[half..])
-    {
+    if written_and_invalid(report.a, changed(&a)) || written_and_invalid(report.b, changed(&b)) {
+        return Ok(KillLanding::BeforeCommitPoint);
+    }
+    // A commit writes its blocks into the arena before it touches a slot: blocks
+    // written with both slots as they were are a commit cut before its commit point.
+    if changed(&arena) && !changed(&a) && !changed(&b) {
         return Ok(KillLanding::BeforeCommitPoint);
     }
     let known = boot
@@ -532,7 +543,7 @@ mod tests {
 
     #[test]
     fn a_kill_is_classified_by_what_it_left_on_the_image() {
-        use tardis_slot::{commit_exec, CellId, CheckpointImage, SlotId};
+        use tardis_slot::{commit_exec, CellId, CheckpointImage};
 
         use crate::image::{Damage, FileDevice, Region, DEFAULT_GEOMETRY};
 
@@ -599,6 +610,16 @@ mod tests {
         assert_eq!(
             landing(&epoch_1, &epoch_2, vec![resume(1), ack(2)]),
             KillLanding::BetweenCommits
+        );
+
+        // Blocks in the arena and both slots as they were: a commit cut in its block
+        // writes.
+        let mut blocks = epoch_2.clone();
+        let arena = crate::image::arena_range(DEFAULT_GEOMETRY).unwrap();
+        blocks[usize::try_from(arena.start).unwrap()] ^= 1;
+        assert_eq!(
+            landing(&epoch_2, &blocks, vec![resume(2)]),
+            KillLanding::BeforeCommitPoint
         );
 
         let boot = transcript(vec![]);

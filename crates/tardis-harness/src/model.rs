@@ -4,6 +4,10 @@
 //! `halt_after_epoch` knob in it, and then behaves as the serial contract says a kernel
 //! must: it recovers with `recover_exec`, reports, counts with `TICK` lines, commits
 //! with `commit_exec` and acknowledges with `COMMIT`. Its "machine steps" are ticks.
+//! Its checkpoints are Milestone 0's, not roots of `tardis-epoch`; it prints no
+//! `RETAIN` line and has no `resume_epoch` knob. A commit writes one arena block of
+//! zeros and flushes before `commit_exec`, so that its flushes are numbered as the
+//! kernel's are.
 //!
 //! It exists so that the harness and the QEMU test scenarios can be tested without QEMU
 //! and before a kernel exists (`tests/model`). It is not a simulation of the kernel:
@@ -25,7 +29,8 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
+use tardis_epoch::BLOCK_SECTORS;
 use tardis_slot::codec::SECTOR_SIZE;
 use tardis_slot::{
     commit_exec, recover_exec, BlockDevice, CellId, CheckpointImage, DevError, Epoch, Geometry, Lba,
@@ -260,12 +265,57 @@ impl ModelConfig {
 /// The checkpoint of the model at `counter`: the counter cell, and a page derived from
 /// the counter.
 fn checkpoint(epoch: Epoch, counter: Counter) -> CheckpointImage {
-    let bytes = counter.0.to_le_bytes();
-    let page = bytes.iter().copied().cycle().take(PAGE_BYTES).collect();
     CheckpointImage {
         epoch,
-        cells: vec![(CellId(0), bytes.to_vec()), (CellId(1), page)],
+        cells: vec![
+            (CellId(0), counter.0.to_le_bytes().to_vec()),
+            (CellId(1), page_of(counter)),
+        ],
     }
+}
+
+/// The page of the model's checkpoint at `counter`: the counter's bytes, repeated.
+fn page_of(counter: Counter) -> Vec<u8> {
+    counter
+        .0
+        .to_le_bytes()
+        .iter()
+        .copied()
+        .cycle()
+        .take(PAGE_BYTES)
+        .collect()
+}
+
+/// One commit of the model, with the flushes of a commit of the kernel.
+///
+/// The kernel's commits (`tardis_epoch::commit_epoch`) write the changed cells into
+/// arena blocks and flush before they write the root, so a commit asks for a flush with
+/// something to flush before the two of `commit_exec`. The model writes zeros over the
+/// first arena block and flushes. Its checkpoints are not roots and refer to no arena
+/// block, and the block stays as a blank image has it, so the write changes no byte:
+/// a kill or a look at the image sees only the slots change, as before. The write log
+/// records it, and the flushes that reach the image are counted as the kernel's are:
+/// 1 after the block, 2 after the payload, 3 the final flush.
+///
+/// # Errors
+///
+/// When the device has no arena block after its slots, and when a request fails.
+fn commit(device: &mut ModelDevice, epoch: Epoch, counter: Counter) -> Result<()> {
+    let geometry = device.geometry();
+    ensure!(
+        geometry.arena_sectors >= BLOCK_SECTORS,
+        "the arena has {} sectors, fewer than a block",
+        geometry.arena_sectors
+    );
+    let first = 2 * geometry.slot_sectors;
+    for lba in first..first + BLOCK_SECTORS {
+        device
+            .write_sector(Lba(lba), &[0; SECTOR_SIZE])
+            .context("writing the block")?;
+    }
+    device.flush().context("flushing the block")?;
+    commit_exec(device, &checkpoint(epoch, counter))?;
+    Ok(())
 }
 
 /// The counter in a recovered checkpoint of the model.
@@ -456,7 +506,7 @@ pub fn run(config: &ModelConfig, serial: &mut impl Write) -> Result<ModelExit> {
             print(serial, &acknowledgement)?;
             std::thread::sleep(EARLY_ACK_GAP);
         }
-        let committed = commit_exec(&mut device, &checkpoint(next, counter));
+        let committed = commit(&mut device, next, counter);
         let acknowledged = committed.is_ok() || config.fault == Some(ModelFault::AckFailedCommit);
         if acknowledged && !early {
             print(serial, &acknowledgement)?;
@@ -734,11 +784,12 @@ mod tests {
         config.halt_after_epoch = Some(Epoch(1));
         run_model(&config);
 
-        // The final flush of the first commit fails: epoch 2 is on the device and is
-        // never acknowledged, and the knob names it.
+        // The final flush of the first commit (flush 3: the block, the payload, the
+        // header) fails: epoch 2 is on the device and is never acknowledged, and the
+        // knob names it.
         config.halt_after_epoch = Some(Epoch(2));
         config.disk_fault = Some(DiskFault::FlushFailsOnce(
-            std::num::NonZeroU32::new(2).unwrap(),
+            std::num::NonZeroU32::new(3).unwrap(),
         ));
         let (exit, lines) = run_model(&config);
         assert_eq!(exit, ModelExit::Halted(Epoch(3)));
@@ -781,8 +832,8 @@ mod tests {
         let error = ModelConfig::from_command_line(&logless, |_| None).unwrap_err();
         assert!(error.to_string().contains("no log file"), "{error}");
 
-        // One commit of the model: its payload, the header last, and the two flushes
-        // that have something to flush.
+        // One commit of the model: a block in the arena, its payload, the header last,
+        // and the three flushes that have something to flush.
         config.interval = NonZeroU64::new(3).unwrap();
         config.tick_pause = Duration::ZERO;
         config.halt_after_epoch = Some(Epoch(1));
@@ -795,10 +846,13 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(writes.first(), Some(&1));
+        let arena = 2 * DEFAULT_GEOMETRY.slot_sectors;
+        assert_eq!(&writes[..8], (arena..arena + 8).collect::<Vec<_>>());
+        assert_eq!(writes[8], 1);
         assert_eq!(writes.last(), Some(&0));
         assert_eq!(writes.iter().filter(|lba| **lba == 0).count(), 1);
-        assert_eq!(requests.iter().filter(|r| !r.is_write()).count(), 2);
+        assert_eq!(requests.iter().filter(|r| !r.is_write()).count(), 3);
+        assert!(!requests[8].is_write());
 
         // The faulty model writes sector 0 before it reports, and changes no byte.
         let before = disk.read_bytes().unwrap();

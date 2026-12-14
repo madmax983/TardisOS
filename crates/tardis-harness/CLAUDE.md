@@ -63,11 +63,23 @@ the map from RED table rows to tests.
 - Changing `random_plan` changes which schedule a seed names. A log written before the
   change then records other schedules under the same seeds; start a new log.
 - `blkdebug` counts the flushes that reach the image with its state, which starts at 1.
-  QEMU answers a flush itself when nothing was written since the last one, so the flush
-  a commit asks for before its first write is not counted on a healthy device: flush 1
-  of a boot is the one after the first commit's payload, flush 2 its final flush. (When
-  Limine still wrote sector 0, the flush QEMU made for that write was flush 1 and the
-  final flush was 3.) The model machine counts the same way.
+  QEMU answers a flush itself when nothing was written since the last one, so the
+  flushes a commit asks for before its block writes and before its root's payload are
+  not counted on a healthy device: flush 1 of a boot is the one after the first
+  commit's arena blocks, flush 2 the one after its root's payload, flush 3 its final
+  flush. (In Milestone 0 there were no blocks: 1 was after the payload, 2 the final
+  flush.) The model machine counts the same way: its commit writes one arena block of
+  zeros and flushes before `commit_exec`.
+- The model machine still writes Milestone 0 checkpoints, not roots: it prints no
+  `RETAIN` line and reads no `resume_epoch` knob. `DiskImage::root_blocks` treats a
+  checkpoint whose cells are not entries as referring to no arena block. A scenario
+  about retained epochs needs the model to speak Milestone 1 first.
+- `KillLanding`'s arena rule (arena changed, both slots not) compares with the image
+  before the boot. A kill inside the blocks of a later commit of the same boot reads as
+  `BetweenCommits`, as in Milestone 0.
+- The image geometry is two slots of `slot-sectors.txt` and an arena of
+  `arena-sectors.txt`; `DiskImage::open` takes the slot size from the file and the
+  arena from the file length. `DiskImage::digests` covers the slots only.
 - A `SIGKILL` of QEMU cannot lose a completed write (the host page cache survives), so
   these tests cannot detect a missing flush and rarely produce a torn sector. Those
   faults belong to the simulated device in `crates/tardis-slot/tests/slot`.

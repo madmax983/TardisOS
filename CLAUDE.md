@@ -19,8 +19,14 @@ in ring 0.
 
 - Serial (COM1) is the test oracle. Lines: `TICK <counter>`, `COMMIT <epoch> <counter>`
   (only after the last flush of the commit returned), at boot exactly one of
-  `RESUME <epoch> <counter>` or `NO VALID CHECKPOINT`, and `HALT <epoch>`. Everything
-  else starts with `# `.
+  `RESUME <epoch> <counter>`, `NO VALID CHECKPOINT` or `NO SUCH EPOCH <epoch>`, then
+  one `RETAIN <epoch> <parent> <counter>` per epoch the root retains, and
+  `HALT <epoch>`. Everything else starts with `# `.
+- The first `COMMIT` of a boot is for the epoch after the newest retained one, also
+  after a boot into an older epoch (which becomes its parent). After `NO SUCH EPOCH`, or
+  a named epoch with a damaged block, the kernel prints the `RETAIN` lines and
+  `HALT <newest>` and commits nothing. A block that fails its check is reported with
+  `# DAMAGED BLOCK ...`.
 - Three kinds of `# ` lines are read by the harness: after `NO VALID CHECKPOINT` a line
   says `blank` (every sector zero) or `damaged`, never both; a commit that was not
   acknowledged is reported with `# COMMIT FAILED ...`, after which the next `COMMIT` may
@@ -28,16 +34,25 @@ in ring 0.
   was given no fault; `# PANIC ...` fails any test.
 - `scripts/build-kernel.sh` writes `${CARGO_TARGET_DIR:-target}/tardis/tardis.iso`; the
   harness finds it there or through `TARDIS_ISO`.
-- The slot size is in `crates/tardis-harness/slot-sectors.txt`, read by the harness, the
-  kernel's `build.rs` and `scripts/make-disk.sh`. A blank image is all zeros.
+- The slot size is in `crates/tardis-harness/slot-sectors.txt` and the arena size in
+  `crates/tardis-harness/arena-sectors.txt`, read by the harness, the kernel's
+  `build.rs` and `scripts/make-disk.sh`. The device is slot A, slot B, then the arena.
+  A blank image is all zeros. `build.rs` checks both against what
+  `tardis_epoch::Layout::required_*` says K (`TARDIS_K`, default 8) and the task's 37
+  cells need; the arena file is exactly the default K's need.
 - The QEMU command line is in `crates/tardis-harness/src/qemu.rs` and pinned by a unit
   test there. The determinism flags come from the ADR; do not change them casually.
-- Only a commit writes the checkpoint disk. `-boot strict=on` with a boot index on the
-  CD-ROM alone keeps the disk away from SeaBIOS and Limine (Limine writes sector 0 of
-  every BIOS disk). `writes::only_commits_write_the_image` pins it with a write log.
+- Only a commit writes the checkpoint disk, and only its target slot and arena blocks
+  that the root it falls back to does not refer to. `-boot strict=on` with a boot index
+  on the CD-ROM alone keeps the disk away from SeaBIOS and Limine (Limine writes sector
+  0 of every BIOS disk). `writes::only_commits_write_the_image` pins it with a write log.
 - Test knob: `fw_cfg` item `opt/tardis/halt_after_epoch`. The kernel halts after the
   first acknowledged commit whose epoch is the knob's or later (a failed commit can
   make `COMMIT` skip the knob's epoch). It must never influence checkpoint bytes.
+- Test knob: `fw_cfg` item `opt/tardis/resume_epoch` boots into that retained epoch. It
+  may influence later checkpoints only through the parent and the store it restores.
+- A healthy commit has three flushes that reach the image: after the arena blocks,
+  after the root's payload, and the final one (`DiskFault::FlushFailsOnce(1..=3)`).
 
 ## Commands
 

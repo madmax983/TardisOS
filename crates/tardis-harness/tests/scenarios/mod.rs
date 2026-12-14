@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, ensure, Context, Result};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
+use tardis_epoch::{BlockNo, BLOCK_SECTORS};
 use tardis_harness::check::COMMIT_FAILED;
 use tardis_harness::image::{ensure_no_checkpoint, slot_range};
 use tardis_harness::{
@@ -848,14 +849,15 @@ fn is_commit_failure(event: &SerialEvent) -> bool {
 /// One failed flush fails one commit, and the commits after it succeed in the same
 /// boot.
 ///
-/// Exactly one flush of the boot fails: the first or the second flush that reaches the
-/// image, which are the flush after the payload and the final flush of the boot's first
-/// commit. (The flush a commit asks for before its first write finds nothing to flush
-/// on a device whose last commit succeeded, and QEMU does not pass it on.) The kernel
-/// must report that commit as failed without a `COMMIT` for it, before or after, and
-/// must acknowledge later commits without a reboot.
+/// Exactly one flush of the boot fails: the first, second or third flush that reaches
+/// the image, which are the flush after the arena blocks, the flush after the root's
+/// payload and the final flush of the boot's first commit. (The flush a commit asks
+/// for before its first write finds nothing to flush on a device whose last commit
+/// succeeded, and QEMU does not pass it on.) The kernel must report that commit as
+/// failed without a `COMMIT` for it, before or after, and must acknowledge later
+/// commits without a reboot.
 ///
-/// The second flush is the final one of the commit. The header is on the device by
+/// The third flush is the final one of the commit. The header is on the device by
 /// then, so the image holds a checkpoint the kernel never acknowledged, and the next
 /// commit has to be for the epoch after it: `COMMIT` skips one epoch. A kernel that
 /// asks for the unacknowledged epoch again is refused by the slot protocol at every
@@ -864,7 +866,7 @@ fn is_commit_failure(event: &SerialEvent) -> bool {
 pub async fn commits_resume_after_one_failed_flush(rig: &Rig, dir: &Path) -> Result<()> {
     let base = two_epochs(rig, dir, "one-flush-base.img").await?;
     let (epoch, counter) = *base.commits.last().context("no commit")?;
-    for nth in 1..=2_u32 {
+    for nth in 1..=3_u32 {
         let fault = DiskFault::FlushFailsOnce(NonZeroU32::new(nth).context("nth is 0")?);
         let disk = base
             .session
@@ -925,7 +927,7 @@ pub async fn commits_resume_after_one_failed_flush(rig: &Rig, dir: &Path) -> Res
         // The commits after it are acknowledged in the same boot. When the header of
         // the failed commit was on the device, its epoch is taken.
         let later = commits(&failing);
-        let expected = if nth == 2 { epoch.0 + 2 } else { epoch.0 + 1 };
+        let expected = if nth == 3 { epoch.0 + 2 } else { epoch.0 + 1 };
         ensure!(
             later.first().map(|(epoch, _)| epoch.0) == Some(expected),
             "{what}: expected COMMIT {expected} at the stop after the failed commit: \
@@ -997,13 +999,14 @@ async fn boot_that_must_halt(
 /// knob asks for the skipped epoch. A machine that compares the knob for equality
 /// never sees that epoch acknowledged and runs for ever.
 ///
-/// Two more boots: a failed flush after the payload, where no epoch is skipped and the knob's epoch
-/// is acknowledged one stop later, and a knob below the epoch the boot resumes from.
+/// Two more boots: a failed flush after the root's payload (flush 2; flush 1 follows
+/// the arena blocks), where no epoch is skipped and the knob's epoch is acknowledged
+/// one stop later, and a knob below the epoch the boot resumes from.
 pub async fn the_halt_knob_survives_a_skipped_epoch(rig: &Rig, dir: &Path) -> Result<()> {
     let base = two_epochs(rig, dir, "halt-base.img").await?;
     let (epoch, counter) = *base.commits.last().context("no commit")?;
     let knob = Epoch(epoch.0 + 1);
-    for (nth, expected) in [(2_u32, Epoch(epoch.0 + 2)), (1, knob)] {
+    for (nth, expected) in [(3_u32, Epoch(epoch.0 + 2)), (2, knob)] {
         let fault = DiskFault::FlushFailsOnce(NonZeroU32::new(nth).context("nth is 0")?);
         let disk = base
             .session
@@ -1057,7 +1060,8 @@ pub async fn the_halt_knob_survives_a_skipped_epoch(rig: &Rig, dir: &Path) -> Re
 // Who writes the image
 // ---------------------------------------------------------------------------------------
 
-/// Only a commit writes the checkpoint device, and it writes only its target slot.
+/// Only a commit writes the checkpoint device, and it writes only its target slot and
+/// arena blocks that the root it falls back to does not refer to.
 ///
 /// The image holds one checkpoint, in slot A, whose header is sector 0 of the device:
 /// the sector a firmware or a bootloader that probes its disks would touch. Every
@@ -1069,7 +1073,11 @@ pub async fn the_halt_knob_survives_a_skipped_epoch(rig: &Rig, dir: &Path) -> Re
 ///    before the commit is read from the image: an attempt whose image changed is
 ///    repeated.
 /// 2. A boot through one commit: the log holds writes, so the log works, and every one
-///    of them is inside slot B, the target. The slot recovery chose was not written.
+///    of them is inside slot B, the target, or inside an arena block that no epoch of
+///    the root on the image before the boot refers to (Milestone 1's restatement: the
+///    target slot and blocks free in the good root). The slot recovery chose was not
+///    written. A checkpoint that is not a root (the model machine's) refers to no
+///    arena block, so every block is free in it.
 pub async fn only_commits_write_the_image(rig: &Rig, dir: &Path) -> Result<()> {
     const ATTEMPTS: usize = 5;
     let (base, first) = committed(rig, dir, "writes-base.img", 1).await?;
@@ -1123,13 +1131,23 @@ pub async fn only_commits_write_the_image(rig: &Rig, dir: &Path) -> Result<()> {
         )
     })?;
 
+    let geometry = base.disk().geometry();
+    let in_use = base.disk().root_blocks()?;
     let log = dir.join("writes-commit.log");
     let next = Epoch(epoch.0 + 1);
     let request = BootRequest::halt_after(next).with_write_log(&log);
     let boot = base.boot(&request).await?;
     ensure_commits(&boot, next.0, next.0)?;
     ensure_halted(&boot, next)?;
-    let target = slot_range(base.disk().geometry(), SlotId::B)?;
+    let target = slot_range(geometry, SlotId::B)?;
+    let arena_start = 2 * geometry.slot_sectors;
+    let arena_end = arena_start + geometry.arena_sectors;
+    let free_block = |sector: u64| {
+        (arena_start..arena_end).contains(&sector)
+            && in_use.as_ref().is_some_and(|used| {
+                !used.contains(&BlockNo((sector - arena_start) / BLOCK_SECTORS))
+            })
+    };
     let mut writes = 0;
     for request in read_write_log(&log)? {
         let tardis_harness::LoggedRequest::Write { lba, sectors } = request else {
@@ -1138,10 +1156,12 @@ pub async fn only_commits_write_the_image(rig: &Rig, dir: &Path) -> Result<()> {
         writes += 1;
         let sector = SECTOR_SIZE as u64;
         let end = lba.0.checked_add(sectors).context("a write past the end")?;
+        let in_target = target.start <= lba.0 * sector && end * sector <= target.end;
         ensure!(
-            target.start <= lba.0 * sector && end * sector <= target.end,
+            in_target || (lba.0..end).all(free_block),
             "a commit into slot B wrote {sectors} sectors at sector {}, outside its target \
-             slot: {}",
+             slot and outside the arena blocks free in the root it falls back to \
+             ({in_use:?}): {}",
             lba.0,
             boot.summary()
         );
@@ -1246,7 +1266,8 @@ pub fn golden_text(epoch: u64, digests: &SlotDigests) -> String {
     format!(
         "# BLAKE3 digests of the two checkpoint slots after a run from a blank image to\n\
          # HALT at this epoch, for the default checkpoint interval N and the image geometry\n\
-         # of crates/tardis-harness/slot-sectors.txt. Written by\n\
+         # of crates/tardis-harness/slot-sectors.txt and arena-sectors.txt. The roots in\n\
+         # the slots hold the hashes of the arena blocks they refer to. Written by\n\
          #   {BLESS_ENV}=1 cargo test -p tardis-harness --test qemu determinism::golden\n\
          epoch {epoch}\nslot_a {}\nslot_b {}\n",
         digests.a, digests.b

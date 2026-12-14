@@ -442,7 +442,18 @@ The house rules of Milestone 0 apply, with new newtypes `BlockNo` and `Retention
 Status: steps 1 to 4 are done. `tardis-epoch` verifies (lemmas 1 to 9, no assumption
 and no trusted item), its host tests pass, both fuzz targets exist, and the delta commit
 has an iai-callgrind baseline. The fuzz targets have run for ten minutes each without a
-finding; the hour of the definition of done is still to come. Steps 5 to 8 are next.
+finding; the hour of the definition of done is still to come.
+
+Steps 6 and 7 are done on the kernel side: the table task (32 table pages, 37 one-page
+cells), commits through `commit_epoch` with a RAM copy of the parent, the `RETAIN`
+lines, the `resume_epoch` knob, `NO SUCH EPOCH`, `# DAMAGED BLOCK`, the arena sized from
+`TARDIS_K` and the task's cells (`crates/tardis-harness/arena-sectors.txt`), and the
+golden digests written again on purpose. The harness parses the new lines, accepts
+arena images and the new first-commit rule, and the Milestone 0 rows pass against the
+new kernel with the flush numbers moved (1 after the blocks, 2 after the root's
+payload, 3 final). Step 5, the Milestone 1 scenarios, and step 8 are next; so is the
+history-aware restatement of `check_resume_bounds` and a model machine that writes
+roots.
 
 ## Open decisions
 

@@ -1,18 +1,31 @@
 //! Build script of the kernel.
 //!
-//! It does four things:
+//! It does five things:
 //!
 //! - passes the link script and a static, non-relocatable link to the linker;
 //! - reads the checkpoint interval `TARDIS_N` (machine steps between commits) from the
 //!   environment and compiles it in;
-//! - reads `crates/tardis-harness/slot-sectors.txt`, the single source of truth for the
-//!   slot size of a blank checkpoint image (`scripts/make-disk.sh` and the harness read
-//!   the same file), and compiles it in;
+//! - reads the retention `TARDIS_K` (epochs a root keeps) from the environment and
+//!   compiles it in;
+//! - reads `crates/tardis-harness/slot-sectors.txt` and `arena-sectors.txt`, the single
+//!   source of truth for the geometry of a blank checkpoint image (`scripts/make-disk.sh`
+//!   and the harness read the same files), checks them against what
+//!   `tardis_epoch::Layout` requires for K and the task's cells (`src/region.rs`), and
+//!   compiles them in. The arena file must hold exactly what the default K needs, so a
+//!   change to the task's cells fails the build until the file is written again;
 //! - generates the 256 interrupt entry stubs.
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use tardis_epoch::Layout;
+
+/// The task's page layout, shared with the kernel.
+#[allow(dead_code)]
+mod region {
+    include!("src/region.rs");
+}
 
 /// Default checkpoint interval in machine steps. See the README for how it was chosen.
 const DEFAULT_N: u64 = 10_000_000;
@@ -52,25 +65,78 @@ fn main() -> Result<(), String> {
     }
     println!("cargo:rustc-env=TARDIS_N={n}");
 
-    let geometry = manifest_dir.join("../tardis-harness/slot-sectors.txt");
-    println!("cargo:rerun-if-changed={}", geometry.display());
-    let text = fs::read_to_string(&geometry).map_err(|e| format!("{}: {e}", geometry.display()))?;
-    let slot_sectors = text
-        .trim()
-        .parse::<u64>()
-        .map_err(|e| format!("{}: not a decimal integer: {e}", geometry.display()))?;
-    if slot_sectors < 2 {
+    println!("cargo:rerun-if-env-changed=TARDIS_K");
+    let k = match env::var("TARDIS_K") {
+        Ok(text) => text
+            .trim()
+            .parse::<u64>()
+            .map_err(|e| format!("TARDIS_K={text:?} is not a decimal integer: {e}"))?,
+        Err(env::VarError::NotPresent) => region::DEFAULT_RETENTION,
+        Err(e) => return Err(format!("TARDIS_K: {e}")),
+    };
+    if k == 0 {
+        return Err("TARDIS_K=0: a root must retain at least one epoch".to_owned());
+    }
+    println!("cargo:rustc-env=TARDIS_K={k}");
+
+    let cells = region::TASK_CELLS as u64;
+    let slot_file = manifest_dir.join("../tardis-harness/slot-sectors.txt");
+    let slot_sectors = read_sectors(&slot_file)?;
+    let slot_needed = Layout::required_slot_sectors(k, cells)
+        .ok_or_else(|| format!("a root of {k} entries of {cells} cells cannot be addressed"))?;
+    if slot_sectors < slot_needed {
         return Err(format!(
-            "{}: {slot_sectors} sectors; a slot needs a header and a payload sector",
-            geometry.display()
+            "{}: {slot_sectors} sectors per slot; a root of K={k} epochs of {cells} cells \
+             needs {slot_needed}",
+            slot_file.display()
         ));
     }
     println!("cargo:rustc-env=TARDIS_SLOT_SECTORS={slot_sectors}");
 
+    let arena_file = manifest_dir.join("../tardis-harness/arena-sectors.txt");
+    let arena_sectors = read_sectors(&arena_file)?;
+    let arena_for = |k: u64| {
+        Layout::required_arena_sectors(k, cells)
+            .ok_or_else(|| format!("an arena for K={k} and {cells} cells cannot be addressed"))
+    };
+    let default_arena = arena_for(region::DEFAULT_RETENTION)?;
+    if arena_sectors != default_arena {
+        return Err(format!(
+            "{}: {arena_sectors} sectors, but the default K={} and the task's {cells} cells \
+             need exactly {default_arena}; write that number into the file",
+            arena_file.display(),
+            region::DEFAULT_RETENTION
+        ));
+    }
+    let arena_needed = arena_for(k)?;
+    if arena_sectors < arena_needed {
+        return Err(format!(
+            "{}: {arena_sectors} sectors; K={k} needs an arena of {arena_needed}. Build this \
+             variant with images made for it",
+            arena_file.display()
+        ));
+    }
+    println!("cargo:rustc-env=TARDIS_ARENA_SECTORS={arena_sectors}");
+
     let stubs = out_dir.join("isr_stubs.s");
     fs::write(&stubs, isr_stubs()).map_err(|e| format!("{}: {e}", stubs.display()))?;
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/region.rs");
     Ok(())
+}
+
+/// Reads a file that holds one positive decimal number of sectors.
+fn read_sectors(path: &Path) -> Result<u64, String> {
+    println!("cargo:rerun-if-changed={}", path.display());
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let sectors = text
+        .trim()
+        .parse::<u64>()
+        .map_err(|e| format!("{}: not a decimal integer: {e}", path.display()))?;
+    if sectors == 0 {
+        return Err(format!("{}: zero sectors", path.display()));
+    }
+    Ok(sectors)
 }
 
 fn var(name: &str) -> Result<String, String> {

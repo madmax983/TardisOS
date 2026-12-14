@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 tardis-slot = { workspace = true }
+tardis-epoch = { workspace = true }
 anyhow = { workspace = true }
 blake3 = { workspace = true }
 serde_json = { workspace = true }

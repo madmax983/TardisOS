@@ -251,7 +251,7 @@ pub fn check_resume_bounds(boots: &[BootTranscript], options: CheckOptions) -> V
 /// The epochs reported at boot are non-decreasing from boot to boot.
 ///
 /// `NO VALID CHECKPOINT` counts as epoch 0. A boot that was killed before its report is
-/// skipped.
+/// skipped, and so is `NO SUCH EPOCH`, which resumes nothing.
 #[must_use]
 pub fn check_epochs_monotone(boots: &[BootTranscript]) -> Vec<Violation> {
     let mut violations = Vec::new();
@@ -259,8 +259,8 @@ pub fn check_epochs_monotone(boots: &[BootTranscript]) -> Vec<Violation> {
     for (boot, transcript) in boots.iter().enumerate() {
         let epoch = match transcript.boot_report() {
             Some(SerialEvent::Resume { epoch, .. }) => *epoch,
+            Some(SerialEvent::NoSuchEpoch(_)) | None => continue,
             Some(_) => Epoch(0),
-            None => continue,
         };
         if epoch < previous {
             violations.push(Violation::EpochRegressed {
@@ -297,17 +297,20 @@ pub fn check_zero_only_without_commit(boots: &[BootTranscript]) -> Vec<Violation
 
 /// Each boot is well formed on its own:
 ///
-/// - at most one boot report, and no `TICK`, `COMMIT` or `HALT` before it;
+/// - at most one boot report, and no `TICK`, `COMMIT`, `HALT` or `RETAIN` before it;
 /// - between `NO VALID CHECKPOINT` and the first `TICK`, `COMMIT` or `HALT`, the `# `
 ///   lines say `blank` or `damaged` (any letter case), and not both;
-/// - `COMMIT` epochs count up by one from the reported epoch; only after `# ` lines
-///   that start with [`COMMIT_FAILED`] may the next `COMMIT` skip epochs, and at most
-///   one epoch for each such line since the last `COMMIT` or the boot report;
+/// - `COMMIT` epochs count up by one from the reported epoch; the first `COMMIT` of a
+///   boot whose `RETAIN` lines list a newer epoch (a boot into the past, or a fresh
+///   start over a root with no whole epoch) is one past the newest listed; only after
+///   `# ` lines that start with [`COMMIT_FAILED`] may the next `COMMIT` skip epochs, and
+///   at most one epoch for each such line since the last `COMMIT` or the boot report;
 /// - no `# ` line starts with [`PANIC`];
 /// - the machine leaves by itself only after `HALT`: a boot that the harness did not
 ///   kill ends with that line;
 /// - `TICK` and `COMMIT` counters never go back, starting from the reported counter;
-/// - a `HALT` names the epoch of the last `COMMIT`;
+/// - a `HALT` names the epoch of the last `COMMIT`, or, in a boot without one (after
+///   `NO SUCH EPOCH`), the newest epoch the `RETAIN` lines listed;
 /// - no complete line outside the serial contract. A line cut by the kill is not a
 ///   complete line and is not judged.
 #[must_use]
@@ -323,6 +326,7 @@ pub fn check_boot_shape(boots: &[BootTranscript]) -> Vec<Violation> {
             boot,
             reached: None,
             last_commit: None,
+            newest_retained: None,
             failed_commits: 0,
             fresh_start: None,
         };
@@ -340,6 +344,8 @@ struct BootShape {
     reached: Option<(Epoch, Counter)>,
     /// The epoch of the last `COMMIT`.
     last_commit: Option<Epoch>,
+    /// The newest epoch a `RETAIN` line listed.
+    newest_retained: Option<Epoch>,
     /// Commits reported as failed since the last `COMMIT` or the boot report.
     failed_commits: u64,
     /// After `NO VALID CHECKPOINT` and before the boot counts: whether the `# ` lines
@@ -351,17 +357,33 @@ impl BootShape {
     fn judge(&mut self, event: &SerialEvent, violations: &mut Vec<Violation>) {
         let boot = self.boot;
         let counter_of_event = match event {
-            SerialEvent::Resume { .. } | SerialEvent::NoValidCheckpoint => {
+            SerialEvent::Resume { .. }
+            | SerialEvent::NoValidCheckpoint
+            | SerialEvent::NoSuchEpoch(_) => {
                 if self.reached.is_some() {
                     violations.push(Violation::RepeatedBootReport { boot });
                 }
                 self.failed_commits = 0;
-                if let SerialEvent::Resume { epoch, counter } = event {
-                    self.reached = Some((*epoch, *counter));
-                } else {
-                    self.reached = Some((Epoch(0), Counter(0)));
-                    self.fresh_start = Some((false, false));
+                match event {
+                    SerialEvent::Resume { epoch, counter } => {
+                        self.reached = Some((*epoch, *counter));
+                    }
+                    SerialEvent::NoValidCheckpoint => {
+                        self.reached = Some((Epoch(0), Counter(0)));
+                        self.fresh_start = Some((false, false));
+                    }
+                    _ => self.reached = Some((Epoch(0), Counter(0))),
                 }
+                return;
+            }
+            SerialEvent::Retain { epoch, .. } => {
+                if self.reached.is_none() {
+                    violations.push(Violation::EventBeforeBootReport {
+                        boot,
+                        event: event.clone(),
+                    });
+                }
+                self.newest_retained = self.newest_retained.max(Some(*epoch));
                 return;
             }
             SerialEvent::Diagnostic(text) => {
@@ -397,7 +419,7 @@ impl BootShape {
                 violations.push(Violation::UnexplainedFreshStart { boot });
             }
         }
-        let Some((epoch_reached, counter_reached)) = self.reached.as_mut() else {
+        let Some((_, counter_reached)) = self.reached.as_mut() else {
             violations.push(Violation::EventBeforeBootReport {
                 boot,
                 event: event.clone(),
@@ -414,9 +436,24 @@ impl BootShape {
             }
             *counter_reached = counter;
         }
+        self.judge_sequence(event, violations);
+    }
+
+    /// Judges the epoch of a `COMMIT` or a `HALT`, once the boot has reported.
+    fn judge_sequence(&mut self, event: &SerialEvent, violations: &mut Vec<Violation>) {
+        let boot = self.boot;
+        let Some((epoch_reached, _)) = self.reached.as_mut() else {
+            return;
+        };
         match event {
             SerialEvent::Commit { epoch, .. } => {
-                let expected = Epoch(epoch_reached.0.saturating_add(1));
+                // The first commit of a boot goes one past the newest epoch on the
+                // device, which is above the reported one after a boot into the past.
+                let base = match self.newest_retained {
+                    Some(newest) if self.last_commit.is_none() => newest.max(*epoch_reached),
+                    _ => *epoch_reached,
+                };
+                let expected = Epoch(base.0.saturating_add(1));
                 // Each failed commit may have left one checkpoint to commit past.
                 let furthest = expected.0.saturating_add(self.failed_commits);
                 self.failed_commits = 0;
@@ -430,7 +467,10 @@ impl BootShape {
                 *epoch_reached = *epoch;
                 self.last_commit = Some(*epoch);
             }
-            SerialEvent::Halt(epoch) if self.last_commit != Some(*epoch) => {
+            SerialEvent::Halt(epoch)
+                if self.last_commit != Some(*epoch)
+                    && !(self.last_commit.is_none() && self.newest_retained == Some(*epoch)) =>
+            {
                 violations.push(Violation::HaltWithoutCommit {
                     boot,
                     epoch: *epoch,
@@ -930,6 +970,92 @@ mod tests {
                 },
             ]
         );
+    }
+
+    const fn retain(epoch: u64, parent: u64, counter: u64) -> SerialEvent {
+        SerialEvent::Retain {
+            epoch: Epoch(epoch),
+            parent: Epoch(parent),
+            counter: Counter(counter),
+        }
+    }
+
+    #[test]
+    fn retain_lines_follow_the_boot_report() {
+        assert_eq!(
+            check_boot_shape(&[boot(&[
+                resume(3, 9),
+                retain(2, 1, 5),
+                retain(3, 2, 9),
+                tick(10),
+                commit(4, 10),
+            ])]),
+            vec![]
+        );
+        assert_eq!(
+            check_boot_shape(&[boot(&[retain(3, 2, 9), resume(3, 9)])]),
+            vec![Violation::EventBeforeBootReport {
+                boot: 0,
+                event: retain(3, 2, 9),
+            }]
+        );
+    }
+
+    #[test]
+    fn the_first_commit_after_a_boot_into_the_past_is_one_past_the_newest() {
+        let past = [
+            resume(2, 5),
+            retain(2, 1, 5),
+            retain(3, 2, 9),
+            retain(4, 3, 12),
+        ];
+        let with = |more: &[SerialEvent]| {
+            let mut events = past.to_vec();
+            events.extend_from_slice(more);
+            check_boot_shape(&[boot(&events)])
+        };
+        assert_eq!(with(&[tick(6), commit(5, 6), commit(6, 6)]), vec![]);
+        // Only the first commit may jump, and only to one past the newest.
+        assert_eq!(
+            with(&[commit(3, 6)]),
+            vec![Violation::CommitOutOfSequence {
+                boot: 0,
+                epoch: Epoch(3),
+                expected: Epoch(5),
+            }]
+        );
+        assert_eq!(
+            with(&[commit(5, 6), commit(7, 6)]),
+            vec![Violation::CommitOutOfSequence {
+                boot: 0,
+                epoch: Epoch(7),
+                expected: Epoch(6),
+            }]
+        );
+        // A fresh start over a root with no whole epoch commits past it too.
+        assert_eq!(
+            check_boot_shape(&[boot(&[FRESH, retain(4, 3, 12), tick(1), commit(5, 1)])]),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn a_boot_that_names_an_epoch_not_retained_halts_at_the_newest() {
+        let refused = SerialEvent::NoSuchEpoch(Epoch(1));
+        let halt = |epoch| SerialEvent::Halt(Epoch(epoch));
+        let events = [refused.clone(), retain(3, 2, 9), retain(4, 3, 12), halt(4)];
+        assert_eq!(check_boot_shape(&[exited(&events, 33)]), vec![]);
+        assert_eq!(
+            check_boot_shape(&[exited(&[refused, retain(4, 3, 12), halt(3)], 33)]),
+            vec![Violation::HaltWithoutCommit {
+                boot: 0,
+                epoch: Epoch(3),
+            }]
+        );
+        // It is neither a regression nor a reset.
+        let history = [first_boot(), exited(&events, 33)];
+        assert_eq!(check_epochs_monotone(&history), vec![]);
+        assert_eq!(check_zero_only_without_commit(&history), vec![]);
     }
 
     #[test]

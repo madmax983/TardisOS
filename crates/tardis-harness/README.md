@@ -3,7 +3,10 @@
 The host-side test harness of TardisOS: it boots the kernel under QEMU, reads its serial
 output, kills the machine at chosen moments and damages disk images on purpose. Its tests
 are the observable half of the Milestone 0 boundary ([design](../../docs/milestone-0.md),
-[decisions](../../docs/adr/0001-milestone-0-decisions.md)).
+[decisions](../../docs/adr/0001-milestone-0-decisions.md)). Milestone 1
+([design](../../docs/milestone-1.md)) adds the arena and the retained epochs; the
+harness reads their serial lines and their images, and the scenarios for them are still
+to be written.
 
 ## Commands
 
@@ -31,8 +34,9 @@ without sign or leading zeros:
 |---|---|
 | `TICK <counter>` | The task counted |
 | `COMMIT <epoch> <counter>` | Printed only after the last flush of the commit returned |
-| `RESUME <epoch> <counter>` or `NO VALID CHECKPOINT` | Exactly one of them at boot, before any `TICK` |
-| `HALT <epoch>` | Clean stop after the first acknowledged commit whose epoch is the one in `opt/tardis/halt_after_epoch` or later; `<epoch>` is the epoch acknowledged |
+| `RESUME <epoch> <counter>`, `NO VALID CHECKPOINT` or `NO SUCH EPOCH <epoch>` | Exactly one of them at boot, before any `TICK`. `NO SUCH EPOCH` answers an `opt/tardis/resume_epoch` the root does not retain |
+| `RETAIN <epoch> <parent> <counter>` | After the boot report, one per retained epoch, oldest first |
+| `HALT <epoch>` | Clean stop after the first acknowledged commit whose epoch is the one in `opt/tardis/halt_after_epoch` or later; `<epoch>` is the epoch acknowledged. After a boot that refuses the epoch it was asked for, `HALT <newest retained>` with no commit |
 | `# <text>` | Diagnostics; the checkers read the three kinds below and ignore the rest |
 
 What the tests require beyond those shapes:
@@ -51,8 +55,9 @@ What the tests require beyond those shapes:
 - A line is never interleaved with another: a `COMMIT` printed in the middle of a `TICK`
   line makes two garbage lines, which `check_boot_shape` reports.
 - The first `TICK` after `NO VALID CHECKPOINT` carries 0 or 1. `TICK` and `COMMIT`
-  counters never go back within a boot; `COMMIT` epochs count up by one from the epoch of
-  the boot report. Only the first `COMMIT` after a `# COMMIT FAILED` line may skip
+  counters never go back within a boot; `COMMIT` epochs count up by one, starting after
+  the epoch of the boot report or the newest `RETAIN` epoch, whichever is larger (a
+  boot into an older epoch commits after the newest). Only the first `COMMIT` after a `# COMMIT FAILED` line may skip
   epochs: the failed commit may have left its checkpoint on the device. It may skip at
   most one epoch for each such line since the last `COMMIT` or the boot report.
 - A boot whose device was given no `DiskFault` prints no `# COMMIT FAILED` line
@@ -60,6 +65,10 @@ What the tests require beyond those shapes:
   fault). The kill schedules and every scenario boot without a fault require it.
 - After `HALT` the kernel leaves through `isa-debug-exit` (I/O port 0xf4), so the exit
   code of QEMU is odd.
+- A `RETAIN` line before the boot report is a violation. `check_resume_bounds` is not
+  yet aware of retained epochs: a boot into an epoch older than the last `COMMIT` of the
+  previous boot is reported as `ResumeBehindCommit`, so a scenario for `resume_epoch`
+  has to judge that boot itself until the checker is restated.
 - A reboot is invisible in the slot bytes: resumed by recovery, the task takes the same
   steps to the next commit as it does when resumed after a commit.
 
@@ -76,7 +85,7 @@ of the transcript.
 | `src/qmp.rs` | `QmpClient`: screendumps |
 | `src/screen.rs` | `Picture`, `ScreenStatus`: the kernel's text read back from a screendump with the kernel's font; `check_status` |
 | `src/kill.rs` | `KillPlan` (timed, on a serial event, on a change of the image), `KillTracker`, seeded `KillSchedule` |
-| `src/image.rs` | `DiskImage`, `DiskReport`, `Region`, `Damage`, `FileDevice` |
+| `src/image.rs` | `DiskImage`, `DiskReport`, `Region`, `Damage`, `FileDevice`; the geometry (`DEFAULT_GEOMETRY` from `slot-sectors.txt` and `arena-sectors.txt`, `geometry_for_len`, `arena_range`) and `root_blocks` |
 | `src/session.rs` | `BootSession`, `BootRequest`, `BootTranscript`, `KillLanding` |
 | `src/check.rs` | The properties as pure functions; `CHECK_UPPER_BOUND` |
 | `src/campaign.rs` | `ScheduleLog`: the resumable log of a long kill run |
@@ -146,7 +155,8 @@ compares it with its last look every 250 µs), and fire then or a short random d
 later.
 
 After every kill of a schedule the image is classified (`KillLanding`): between commits,
-inside a commit before its commit point (a slot the boot wrote is not valid), or after
+inside a commit before its commit point (a slot the boot wrote is not valid, or the
+arena changed and neither slot did), or after
 the commit point and unacknowledged (the image holds a later epoch than the boot
 printed). Each log line has `kills-in-commit=<n>/<kills>`, the run prints the totals,
 and a run of 50 schedules or more fails if no kill landed inside a commit.
@@ -159,11 +169,14 @@ grep -o 'kills-in-commit=[0-9]*' kill-schedules.log | cut -d= -f2 | paste -sd+ |
 
 `DiskFault` makes QEMU's `blkdebug` driver fail requests of the checkpoint device for
 one boot: `FlushFails` fails every flush that reaches the image, `FlushFailsOnce(n)`
-only the n-th of the boot, counted with `blkdebug` states. A commit asks for three
-flushes; QEMU answers the first itself, because nothing was written since the last
-flush, so on a healthy device two reach the image and `FlushFailsOnce(2)` fails the
-final flush of the first commit, when the header is already on the device. The model
-machine reads the same configuration file and fails the same flushes.
+only the n-th of the boot, counted with `blkdebug` states. A commit asks for five
+flushes; QEMU answers the ones with nothing to flush itself (the one after the root is
+read and the first of `commit_exec`), so on a healthy device three reach the image:
+`FlushFailsOnce(1)` fails the flush after the first commit's arena blocks,
+`FlushFailsOnce(2)` the one after its root's payload, and `FlushFailsOnce(3)` its final
+flush, when the header is already on the device. The model machine reads the same
+configuration file and fails the same flushes: its commit writes one arena block of
+zeros and flushes before `commit_exec`.
 
 ## The write log
 
@@ -175,7 +188,9 @@ comparison of the image cannot show a sector that was written back unchanged.
 
 `writes::only_commits_write_the_image` uses it twice. A boot killed at its boot report,
 whose image is byte-identical afterwards, must have logged no write. And a boot through
-one commit must have logged writes, all of them inside the target slot. Limine's BIOS
+one commit must have logged writes, all of them inside the target slot or inside arena
+blocks that the root on the image before the boot does not refer to
+(`DiskImage::root_blocks`). Limine's BIOS
 stage writes sector 0 of every BIOS disk; the command line keeps the checkpoint disk
 out of the BIOS disk list (`-boot strict=on`, a boot index on the CD-ROM only), and
 this test fails if that is undone. The model machine writes the same log, and its fault
@@ -191,8 +206,9 @@ fails when the file is absent or differs. Write it on one host and let another c
 TARDIS_BLESS_GOLDEN=1 cargo test -p tardis-harness --test qemu determinism::golden
 ```
 
-Write it again after an intended change to the kernel, to the default N or to
-`slot-sectors.txt`. With `TARDIS_N` set in the environment of the test, the comparison is
+Write it again after an intended change to the kernel, to the default N or K, or to
+`slot-sectors.txt` or `arena-sectors.txt`. The digests cover the slots only; the roots
+in them hold the hashes of the arena blocks they refer to. With `TARDIS_N` set in the environment of the test, the comparison is
 skipped with a note.
 
 ## The upper bound

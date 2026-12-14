@@ -33,6 +33,7 @@ use tardis_slot::codec::SECTOR_SIZE;
 use tardis_slot::{BlockDevice, DevError, Geometry, Lba};
 
 use crate::arch::port::{inb, inl, inw, outb, outl, outw, Port};
+use crate::config::SLOT_SECTORS;
 use crate::mem::{kernel_virt_to_phys, PhysAddr, VirtAddr};
 use crate::pci::{self, DeviceId, PciAddress, VendorId};
 
@@ -149,9 +150,9 @@ pub enum VirtioBlkError {
     /// The ring lies above the 16 TiB a legacy device can address.
     #[error("virtio-blk ring at {0} is beyond the reach of a legacy device")]
     RingOutOfReach(PhysAddr),
-    /// The device is not a whole number of slot pairs long.
-    #[error("virtio-blk has {0} sectors, which is not two slots of equal size")]
-    OddCapacity(SectorCount),
+    /// The device is shorter than the two slots of the build's geometry.
+    #[error("virtio-blk has {0} sectors, fewer than two slots of {slot} sectors", slot = SLOT_SECTORS)]
+    ShorterThanSlots(SectorCount),
 }
 
 /// What travels in the data descriptor of a request.
@@ -262,8 +263,8 @@ impl VirtioBlk {
             let low = u64::from(inl(io.offset(REG_CONFIG_CAPACITY)));
             let high = u64::from(inl(io.offset(REG_CONFIG_CAPACITY + 4)));
             let capacity = SectorCount((high << 32) | low);
-            if !capacity.0.is_multiple_of(2) {
-                return Err(VirtioBlkError::OddCapacity(capacity));
+            if capacity.0 < SLOT_SECTORS.saturating_mul(2) {
+                return Err(VirtioBlkError::ShorterThanSlots(capacity));
             }
 
             Ok(Self {
@@ -301,7 +302,7 @@ impl VirtioBlk {
         self.features
     }
 
-    /// The size of the device in sectors: two slots.
+    /// The size of the device in sectors: two slots and the arena.
     #[must_use]
     pub const fn capacity(&self) -> SectorCount {
         self.capacity
@@ -427,11 +428,7 @@ impl VirtioBlk {
 
 impl BlockDevice for VirtioBlk {
     fn geometry(&self) -> Geometry {
-        // The Milestone 0 layout: the device is two slots and has no arena.
-        Geometry {
-            slot_sectors: self.capacity.0 / 2,
-            arena_sectors: 0,
-        }
+        geometry_of(self.capacity)
     }
 
     fn read_sector(&mut self, lba: Lba) -> Result<[u8; SECTOR_SIZE], DevError> {
@@ -468,6 +465,19 @@ impl BlockDevice for VirtioBlk {
 
     fn flush(&mut self) -> Result<(), DevError> {
         self.submit(REQUEST_FLUSH, 0, DataPhase::None)
+    }
+}
+
+/// The geometry of a device of `capacity` sectors.
+///
+/// Two slots of the build's size ([`SLOT_SECTORS`], from `slot-sectors.txt`), and every
+/// sector after them as the arena. A device shorter than two slots is refused by
+/// [`VirtioBlk::init`]; here it gets an empty arena.
+#[must_use]
+pub const fn geometry_of(capacity: SectorCount) -> Geometry {
+    Geometry {
+        slot_sectors: SLOT_SECTORS,
+        arena_sectors: capacity.0.saturating_sub(SLOT_SECTORS.saturating_mul(2)),
     }
 }
 
@@ -515,5 +525,26 @@ unsafe fn load<T: Copy>(base: *mut u8, offset: usize) -> T {
     #[allow(clippy::cast_ptr_alignment)]
     unsafe {
         base.add(offset).cast::<T>().read_volatile()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_arena_is_every_sector_after_the_two_slots() {
+        let two_slots = SLOT_SECTORS * 2;
+        assert_eq!(
+            geometry_of(SectorCount(two_slots + 2664)),
+            Geometry {
+                slot_sectors: SLOT_SECTORS,
+                arena_sectors: 2664,
+            }
+        );
+        assert_eq!(geometry_of(SectorCount(two_slots)).arena_sectors, 0);
+        // An odd arena is fine: sectors past the last whole block are never used.
+        assert_eq!(geometry_of(SectorCount(two_slots + 9)).arena_sectors, 9);
+        assert_eq!(geometry_of(SectorCount(1)).arena_sectors, 0);
     }
 }

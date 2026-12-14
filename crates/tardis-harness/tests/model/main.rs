@@ -407,7 +407,7 @@ async fn a_machine_that_retries_the_unacknowledged_epoch_is_caught() {
         .unwrap_err();
     let message = format!("{error:#}");
     assert!(
-        message.contains("flush 2 of the boot failed")
+        message.contains("flush 3 of the boot failed")
             && message.contains("more than one commit was reported as failed"),
         "{message}"
     );
@@ -424,7 +424,7 @@ async fn a_machine_that_halts_only_at_the_exact_epoch_is_caught() {
         .unwrap_err();
     let message = format!("{error:#}");
     assert!(
-        message.contains("flush 2 of the boot failed") && message.contains("went on past it"),
+        message.contains("flush 3 of the boot failed") && message.contains("went on past it"),
         "{message}"
     );
 }

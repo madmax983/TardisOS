@@ -1,19 +1,22 @@
 //! Disk images: creating, inspecting and damaging the two checkpoint slots.
 //!
-//! An image is a raw file of two slots, A then B, and nothing else. Its geometry is its
-//! length: the kernel sees the same file through virtio-blk and derives the same slot
-//! size from the capacity the device reports. The layout inside a slot comes from
-//! `tardis-slot`, so the harness finds headers and payloads with the code the kernel
-//! commits with, and never with offsets of its own.
+//! An image is a raw file of two slots, A then B, and after them the arena of
+//! Milestone 1: blocks of cell values that the roots in the slots refer to. The slot
+//! size is fixed (`slot-sectors.txt`, compiled into the kernel); every sector after the
+//! two slots is the arena, for the kernel as for the harness. The layout inside a slot
+//! comes from `tardis-slot`, so the harness finds headers and payloads with the code the
+//! kernel commits with, and never with offsets of its own.
 //!
 //! Damage is applied to the file while no machine runs. It stands for what the crash
 //! model does not cover: bytes that change outside any write.
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
+use tardis_epoch::{decode_entry, BlockNo};
 use tardis_slot::codec::SECTOR_SIZE;
 use tardis_slot::image::decode_header_exec;
 use tardis_slot::{
@@ -28,19 +31,25 @@ const SECTOR: u64 = SECTOR_SIZE as u64;
 
 /// Sectors in one slot of the images the harness and `scripts/make-disk.sh` create.
 ///
-/// The number lives in `crates/tardis-harness/slot-sectors.txt`, which the script reads
-/// too. The kernel takes the slot size from the capacity of its block device.
+/// The number lives in `crates/tardis-harness/slot-sectors.txt`, which the script and
+/// the kernel's build read too. The kernel uses slots of this size on every device.
 pub const DEFAULT_SLOT_SECTORS: u64 = parse_decimal(include_str!("../slot-sectors.txt"));
 
-/// The geometry of the images the harness and `scripts/make-disk.sh` create.
+/// Sectors of the arena of the images the harness and `scripts/make-disk.sh` create.
 ///
-/// The images are two slots and nothing else: Milestone 0 has no arena.
+/// The number lives in `crates/tardis-harness/arena-sectors.txt`: exactly the arena
+/// `tardis_epoch::Layout` requires for the default K = 8 and the kernel task's cells,
+/// which the kernel's build checks.
+pub const DEFAULT_ARENA_SECTORS: u64 = parse_decimal(include_str!("../arena-sectors.txt"));
+
+/// The geometry of the images the harness and `scripts/make-disk.sh` create: two slots
+/// and the arena.
 pub const DEFAULT_GEOMETRY: Geometry = Geometry {
     slot_sectors: DEFAULT_SLOT_SECTORS,
-    arena_sectors: 0,
+    arena_sectors: DEFAULT_ARENA_SECTORS,
 };
 
-/// Parses the decimal number in `slot-sectors.txt` at compile time. Anything but digits
+/// Parses the decimal number in a geometry file at compile time. Anything but digits
 /// and surrounding white space stops the build.
 const fn parse_decimal(text: &str) -> u64 {
     let bytes = text.as_bytes();
@@ -55,32 +64,62 @@ const fn parse_decimal(text: &str) -> u64 {
         } else {
             assert!(
                 byte.is_ascii_whitespace(),
-                "slot-sectors.txt must hold one decimal number"
+                "a geometry file must hold one decimal number"
             );
         }
         i += 1;
     }
     assert!(
         digits > 0 && value > 0,
-        "slot-sectors.txt must hold a positive number"
+        "a geometry file must hold a positive number"
     );
     value
 }
 
-/// The geometry of an image file of `len` bytes: two slots that fill it, no arena.
+/// The geometry of an image file of `len` bytes with slots of `slot_sectors` sectors:
+/// the two slots, and every sector after them as the arena.
 ///
 /// # Errors
 ///
-/// When the length is not two slots of whole sectors, or is zero.
-pub fn geometry_for_len(len: u64) -> Result<Geometry> {
+/// When the length is not whole sectors, or shorter than two slots, or the slot size is
+/// zero.
+pub fn geometry_for_len(len: u64, slot_sectors: u64) -> Result<Geometry> {
+    let slots = slot_sectors
+        .checked_mul(2 * SECTOR)
+        .filter(|bytes| *bytes > 0)
+        .with_context(|| format!("{slot_sectors} sectors per slot cannot be addressed"))?;
     ensure!(
-        len > 0 && len.is_multiple_of(2 * SECTOR),
-        "an image of {len} bytes is not two slots of whole 512-byte sectors"
+        len.is_multiple_of(SECTOR) && len >= slots,
+        "an image of {len} bytes is not two slots of {slot_sectors} sectors and an arena of \
+         whole 512-byte sectors"
     );
     Ok(Geometry {
-        slot_sectors: len / (2 * SECTOR),
-        arena_sectors: 0,
+        slot_sectors,
+        arena_sectors: (len - slots) / SECTOR,
     })
+}
+
+/// Bytes of a whole image of this geometry: two slots and the arena.
+///
+/// # Errors
+///
+/// When the geometry has no slot sectors or its length overflows.
+pub fn image_len(geometry: Geometry) -> Result<u64> {
+    let slots = 2 * slot_len(geometry)?;
+    geometry
+        .arena_sectors
+        .checked_mul(SECTOR)
+        .and_then(|arena| arena.checked_add(slots))
+        .with_context(|| format!("{geometry:?} cannot be addressed"))
+}
+
+/// The byte range of the arena in an image of this geometry: everything after slot B.
+///
+/// # Errors
+///
+/// When the geometry has no slot sectors or its offsets overflow.
+pub fn arena_range(geometry: Geometry) -> Result<Range<u64>> {
+    Ok(slot_range(geometry, SlotId::B)?.end..image_len(geometry)?)
 }
 
 /// Bytes in one slot.
@@ -228,15 +267,15 @@ fn header_payload_len(slot: &[u8]) -> Option<u64> {
 /// When `bytes` is not an image of `geometry`.
 pub fn inspect_bytes(bytes: &[u8], geometry: Geometry) -> Result<DiskReport> {
     let len = usize::try_from(slot_len(geometry)?).context("slot too large for this host")?;
+    let total = image_len(geometry)?;
     ensure!(
-        bytes.len() == 2 * len,
-        "image is {} bytes, the geometry needs {}",
+        bytes.len() as u64 == total,
+        "image is {} bytes, the geometry needs {total}",
         bytes.len(),
-        2 * len
     );
     Ok(DiskReport {
         a: inspect_slot(&bytes[..len]),
-        b: inspect_slot(&bytes[len..]),
+        b: inspect_slot(&bytes[len..2 * len]),
     })
 }
 
@@ -341,7 +380,7 @@ pub struct SlotDigests {
     pub b: String,
 }
 
-/// A raw disk image file of two slots.
+/// A raw disk image file of two slots and an arena.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiskImage {
     path: PathBuf,
@@ -356,7 +395,7 @@ impl DiskImage {
     /// When the geometry cannot be addressed or the file cannot be written.
     pub fn create_blank(path: impl Into<PathBuf>, geometry: Geometry) -> Result<Self> {
         let path = path.into();
-        let len = 2 * slot_len(geometry)?;
+        let len = image_len(geometry)?;
         let file = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
         file.set_len(len)
             .and_then(|()| file.sync_all())
@@ -364,17 +403,29 @@ impl DiskImage {
         Ok(Self { path, geometry })
     }
 
-    /// Opens an existing image and takes its geometry from its length.
+    /// Opens an existing image with slots of [`DEFAULT_SLOT_SECTORS`]; its arena is the
+    /// rest of the file.
     ///
     /// # Errors
     ///
-    /// When the file cannot be read or its length is not two slots of whole sectors.
+    /// When the file cannot be read or is not two such slots and whole sectors.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
+        Self::open_with_slot_sectors(path, DEFAULT_SLOT_SECTORS)
+    }
+
+    /// Opens an existing image with slots of `slot_sectors` sectors; its arena is the
+    /// rest of the file.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read or is not two such slots and whole sectors.
+    pub fn open_with_slot_sectors(path: impl Into<PathBuf>, slot_sectors: u64) -> Result<Self> {
         let path = path.into();
         let len = std::fs::metadata(&path)
             .with_context(|| format!("reading {}", path.display()))?
             .len();
-        let geometry = geometry_for_len(len).with_context(|| path.display().to_string())?;
+        let geometry =
+            geometry_for_len(len, slot_sectors).with_context(|| path.display().to_string())?;
         Ok(Self { path, geometry })
     }
 
@@ -399,7 +450,7 @@ impl DiskImage {
         let bytes = std::fs::read(&self.path)
             .with_context(|| format!("reading {}", self.path.display()))?;
         ensure!(
-            bytes.len() as u64 == 2 * slot_len(self.geometry)?,
+            bytes.len() as u64 == image_len(self.geometry)?,
             "{} changed length to {} bytes",
             self.path.display(),
             bytes.len()
@@ -434,8 +485,47 @@ impl DiskImage {
     ///
     /// When the file cannot be read.
     pub fn recover(&self) -> Result<Option<(SlotId, CheckpointImage)>> {
-        let mut device = FileDevice::open(&self.path)?;
+        let mut device =
+            FileDevice::open_with_slot_sectors(&self.path, self.geometry.slot_sectors)?;
         recover_exec(&mut device).with_context(|| format!("recovering {}", self.path.display()))
+    }
+
+    /// The arena blocks the recovered root refers to, from every entry it retains.
+    ///
+    /// `None` when no slot holds a valid checkpoint. The empty set when the checkpoint
+    /// is not a root, as a checkpoint of the model machine is not: no cell is the
+    /// encoding of an entry, so nothing in the arena is part of it. The entries are
+    /// decoded with `tardis-epoch`'s codec, the one the kernel commits with.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read, and when some cells of the checkpoint are entries
+    /// and others are not.
+    pub fn root_blocks(&self) -> Result<Option<BTreeSet<BlockNo>>> {
+        let Some((_, checkpoint)) = self.recover()? else {
+            return Ok(None);
+        };
+        let entries: Vec<_> = checkpoint
+            .cells
+            .iter()
+            .filter_map(|(_, value)| decode_entry(value))
+            .collect();
+        if entries.is_empty() {
+            return Ok(Some(BTreeSet::new()));
+        }
+        ensure!(
+            entries.len() == checkpoint.cells.len(),
+            "{}: {} of the {} cells of the checkpoint are entries; a root holds entries only",
+            self.path.display(),
+            entries.len(),
+            checkpoint.cells.len()
+        );
+        Ok(Some(
+            entries
+                .iter()
+                .flat_map(|entry| entry.cells.iter().map(|(_, reference)| reference.block))
+                .collect(),
+        ))
     }
 
     /// Damages a region of one slot and returns the byte range of the file that was
@@ -478,20 +568,29 @@ impl DiskImage {
 
     /// The digests of the two slots.
     ///
+    /// A root holds the hash of every block it refers to, so equal slots mean equal
+    /// live images; the arena's free blocks may hold stale bytes and are not digested.
+    ///
     /// # Errors
     ///
     /// When the file cannot be read.
     pub fn digests(&self) -> Result<SlotDigests> {
         let bytes = self.read_bytes()?;
-        let (a, b) = bytes.split_at(bytes.len() / 2);
+        let digest = |slot| -> Result<String> {
+            let range = slot_range(self.geometry, slot)?;
+            let part = bytes
+                .get(usize::try_from(range.start)?..usize::try_from(range.end)?)
+                .context("the image is shorter than its slots")?;
+            Ok(blake3::hash(part).to_hex().to_string())
+        };
         Ok(SlotDigests {
-            a: blake3::hash(a).to_hex().to_string(),
-            b: blake3::hash(b).to_hex().to_string(),
+            a: digest(SlotId::A)?,
+            b: digest(SlotId::B)?,
         })
     }
 }
 
-/// An image file as the block device of `tardis-slot`.
+/// An image file as the block device of `tardis-slot`: two slots and the arena.
 ///
 /// Writes go to the file at once and a flush is `fdatasync`, which is what QEMU does
 /// with a raw image under `cache=writethrough`.
@@ -502,12 +601,21 @@ pub struct FileDevice {
 }
 
 impl FileDevice {
-    /// Opens an image for reading and writing.
+    /// Opens an image with slots of [`DEFAULT_SLOT_SECTORS`] for reading and writing.
     ///
     /// # Errors
     ///
-    /// When the file cannot be opened or its length is not two slots of whole sectors.
+    /// When the file cannot be opened or is not two such slots and whole sectors.
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with_slot_sectors(path, DEFAULT_SLOT_SECTORS)
+    }
+
+    /// Opens an image with slots of `slot_sectors` sectors for reading and writing.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be opened or is not two such slots and whole sectors.
+    pub fn open_with_slot_sectors(path: &Path, slot_sectors: u64) -> Result<Self> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -517,13 +625,15 @@ impl FileDevice {
             .metadata()
             .with_context(|| format!("reading {}", path.display()))?
             .len();
-        let geometry = geometry_for_len(len).with_context(|| path.display().to_string())?;
+        let geometry =
+            geometry_for_len(len, slot_sectors).with_context(|| path.display().to_string())?;
         Ok(Self { file, geometry })
     }
 
     /// The file offset of a sector of the device.
     const fn offset(&self, lba: Lba) -> Result<u64, DevError> {
-        if lba.0 / 2 < self.geometry.slot_sectors {
+        let slots = self.geometry.slot_sectors.saturating_mul(2);
+        if lba.0 < slots.saturating_add(self.geometry.arena_sectors) {
             Ok(lba.0 * SECTOR)
         } else {
             Err(DevError::OutOfRange(lba))
@@ -585,8 +695,11 @@ mod tests {
 
     const SMALL: Geometry = Geometry {
         slot_sectors: 8,
-        arena_sectors: 0,
+        arena_sectors: 16,
     };
+
+    /// Bytes of an image of [`SMALL`].
+    const SMALL_LEN: usize = (2 * 8 + 16) * 512;
 
     fn checkpoint(epoch: u64, value: u64) -> CheckpointImage {
         CheckpointImage {
@@ -599,7 +712,7 @@ mod tests {
     fn image_with(epochs: u64) -> (tempfile::TempDir, DiskImage) {
         let dir = tempfile::tempdir().unwrap();
         let image = DiskImage::create_blank(dir.path().join("disk.img"), SMALL).unwrap();
-        let mut device = FileDevice::open(image.path()).unwrap();
+        let mut device = FileDevice::open_with_slot_sectors(image.path(), 8).unwrap();
         for epoch in 1..=epochs {
             commit_exec(&mut device, &checkpoint(epoch, epoch * 100)).unwrap();
         }
@@ -610,15 +723,29 @@ mod tests {
     fn the_default_geometry_comes_from_the_shared_file() {
         assert_eq!(DEFAULT_SLOT_SECTORS, 256);
         assert_eq!(DEFAULT_GEOMETRY.slot_sectors, DEFAULT_SLOT_SECTORS);
+        // (K + 1) blocks of 8 sectors for each of the kernel task's 37 cells, K = 8.
+        assert_eq!(DEFAULT_ARENA_SECTORS, 9 * 37 * 8);
+        assert_eq!(DEFAULT_GEOMETRY.arena_sectors, DEFAULT_ARENA_SECTORS);
         assert_eq!(parse_decimal(" 42\n"), 42);
     }
 
     #[test]
     fn geometry_follows_the_file_length() {
-        assert_eq!(geometry_for_len(8192).unwrap(), SMALL);
-        for bad in [0, 1, 512, 1023, 1536] {
-            assert!(geometry_for_len(bad).is_err(), "length {bad}");
+        assert_eq!(geometry_for_len(SMALL_LEN as u64, 8).unwrap(), SMALL);
+        assert_eq!(geometry_for_len(8192, 8).unwrap().arena_sectors, 0);
+        assert_eq!(geometry_for_len(8704, 8).unwrap().arena_sectors, 1);
+        for bad in [0, 1, 512, 8191, 8193] {
+            assert!(geometry_for_len(bad, 8).is_err(), "length {bad}");
         }
+        assert!(geometry_for_len(8192, 0).is_err());
+        assert!(geometry_for_len(8192, u64::MAX).is_err());
+        assert_eq!(image_len(SMALL).unwrap(), SMALL_LEN as u64);
+        assert_eq!(arena_range(SMALL).unwrap(), 8192..SMALL_LEN as u64);
+        assert!(image_len(Geometry {
+            slot_sectors: 8,
+            arena_sectors: u64::MAX,
+        })
+        .is_err());
     }
 
     #[test]
@@ -644,7 +771,7 @@ mod tests {
     fn a_blank_image_is_zeros_and_looks_blank() {
         let (_dir, image) = image_with(0);
         assert_eq!(image.geometry(), SMALL);
-        assert_eq!(image.read_bytes().unwrap(), vec![0; 8192]);
+        assert_eq!(image.read_bytes().unwrap(), vec![0; SMALL_LEN]);
         let report = image.inspect().unwrap();
         assert!(report.looks_blank());
         assert_eq!(report.newer(), None);
@@ -701,11 +828,61 @@ mod tests {
     }
 
     #[test]
+    fn the_blocks_of_a_root_are_those_its_entries_name() {
+        use tardis_epoch::{encode_entry, BlockRef, EntryImage};
+
+        // A checkpoint that is not a root, and no checkpoint at all.
+        let (_dir, image) = image_with(1);
+        assert_eq!(image.root_blocks().unwrap(), Some(BTreeSet::new()));
+        let (_dir, blank) = image_with(0);
+        assert_eq!(blank.root_blocks().unwrap(), None);
+
+        let entry = |epoch: u64, blocks: &[u64]| {
+            let cells = blocks
+                .iter()
+                .zip(0..)
+                .map(|(block, id)| {
+                    let reference = BlockRef {
+                        block: BlockNo(*block),
+                        len: 4096,
+                        hash: [0; 32],
+                    };
+                    (CellId(id), reference)
+                })
+                .collect();
+            let image = EntryImage {
+                epoch: Epoch(epoch),
+                parent: Epoch(epoch - 1),
+                cells,
+            };
+            (CellId(epoch), encode_entry(&image).unwrap())
+        };
+        let root = CheckpointImage {
+            epoch: Epoch(2),
+            cells: vec![entry(1, &[0, 1]), entry(2, &[2, 1])],
+        };
+        let mut device = FileDevice::open_with_slot_sectors(image.path(), 8).unwrap();
+        commit_exec(&mut device, &root).unwrap();
+        assert_eq!(
+            image.root_blocks().unwrap(),
+            Some([0, 1, 2].into_iter().map(BlockNo).collect())
+        );
+
+        // A checkpoint with an entry and a cell that is not one is neither.
+        let mixed = CheckpointImage {
+            epoch: Epoch(3),
+            cells: vec![entry(1, &[0]), (CellId(9), vec![1, 2, 3])],
+        };
+        commit_exec(&mut device, &mixed).unwrap();
+        assert!(image.root_blocks().is_err());
+    }
+
+    #[test]
     fn reading_a_slot_returns_its_bytes() {
         let (_dir, image) = image_with(2);
         let bytes = image.read_bytes().unwrap();
         assert_eq!(image.read_slot(SlotId::A).unwrap(), bytes[..4096]);
-        assert_eq!(image.read_slot(SlotId::B).unwrap(), bytes[4096..]);
+        assert_eq!(image.read_slot(SlotId::B).unwrap(), bytes[4096..8192]);
         let encoded = encode_checkpoint(&checkpoint(2, 200)).unwrap();
         assert_eq!(
             image.read_slot(SlotId::B).unwrap()[..encoded.len()],
@@ -856,7 +1033,14 @@ mod tests {
         let changed = copy.digests().unwrap();
         assert_ne!(changed.a, digests.a);
         assert_eq!(changed.b, digests.b);
-        assert_eq!(DiskImage::open(copy.path()).unwrap(), copy);
+        assert_eq!(
+            DiskImage::open_with_slot_sectors(copy.path(), 8).unwrap(),
+            copy
+        );
+        // A change in the arena leaves the slot digests alone.
+        let mut device = FileDevice::open_with_slot_sectors(copy.path(), 8).unwrap();
+        device.write_sector(Lba(20), &[9; SECTOR_SIZE]).unwrap();
+        assert_eq!(copy.digests().unwrap(), changed);
     }
 
     #[test]
@@ -889,12 +1073,18 @@ mod tests {
     #[test]
     fn the_file_device_refuses_sectors_outside_the_image() {
         let (_dir, image) = image_with(0);
-        let mut device = FileDevice::open(image.path()).unwrap();
+        let mut device = FileDevice::open_with_slot_sectors(image.path(), 8).unwrap();
         assert_eq!(BlockDevice::geometry(&device), SMALL);
         assert_eq!(
-            device.read_sector(Lba(16)),
-            Err(DevError::OutOfRange(Lba(16)))
+            device.read_sector(Lba(32)),
+            Err(DevError::OutOfRange(Lba(32)))
         );
+        // The arena is part of the device.
+        device.write_sector(Lba(31), &[5; SECTOR_SIZE]).unwrap();
+        assert_eq!(device.read_sector(Lba(31)), Ok([5; SECTOR_SIZE]));
+        // With the default slot size the small image is too short.
+        assert!(FileDevice::open(image.path()).is_err());
+        assert!(DiskImage::open(image.path()).is_err());
         assert_eq!(
             device.write_sector(Lba(u64::MAX), &[0; SECTOR_SIZE]),
             Err(DevError::OutOfRange(Lba(u64::MAX)))
@@ -902,7 +1092,10 @@ mod tests {
         device.write_sector(Lba(15), &[7; SECTOR_SIZE]).unwrap();
         device.flush().unwrap();
         assert_eq!(device.read_sector(Lba(15)), Ok([7; SECTOR_SIZE]));
-        assert_eq!(image.read_bytes().unwrap()[15 * 512..], [7; SECTOR_SIZE]);
+        assert_eq!(
+            image.read_bytes().unwrap()[15 * 512..16 * 512],
+            [7; SECTOR_SIZE]
+        );
     }
 
     #[test]

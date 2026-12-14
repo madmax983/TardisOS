@@ -2,8 +2,9 @@
 //!
 //! The harness boots the kernel under QEMU, kills the virtual machine at chosen moments,
 //! reads the kernel's serial output and damages disk images on purpose. Its tests are the
-//! observable half of the Milestone 0 boundary: what the proofs in `tardis-slot` cannot
-//! reach is checked here against a running kernel.
+//! observable half of the Milestone 0 and Milestone 1 boundaries: what the proofs in
+//! `tardis-slot` and `tardis-epoch` cannot reach is checked here against a running
+//! kernel.
 //!
 //! The QEMU flags the harness must use, and the reasons for each, are recorded in
 //! `docs/adr/0001-milestone-0-decisions.md`.
@@ -65,19 +66,22 @@ pub mod writelog;
 pub use campaign::{ScheduleLog, ScheduleOutcome};
 pub use check::{
     check_all, check_boot_shape, check_epochs_monotone, check_no_failed_commits,
-    check_resume_bounds, check_zero_only_without_commit, CheckOptions, Violation,
-    CHECK_UPPER_BOUND,
+    check_resume_bounds, check_retained, check_zero_only_without_commit, CheckOptions, Violation,
+    CHECK_UPPER_BOUND, DEFAULT_RETENTION,
 };
 pub use image::{
-    Damage, DiskImage, DiskReport, FileDevice, Region, SlotDigests, SlotState, DEFAULT_GEOMETRY,
-    DEFAULT_SLOT_SECTORS,
+    Damage, DiskImage, DiskReport, FileDevice, ReadBack, Region, SlotDigests, SlotState,
+    DEFAULT_GEOMETRY, DEFAULT_SLOT_SECTORS,
 };
-pub use kill::{KillPlan, KillSchedule, KillTracker, ScheduleShape, Seed, SeededRng, DISK_POLL};
+pub use kill::{
+    past_epoch, KillPlan, KillSchedule, KillTracker, ScheduleShape, Seed, SeededRng, DISK_POLL,
+};
 pub use qemu::{default_iso_path, default_qemu_program, DiskFault, Machine, QemuConfig};
 pub use qmp::QmpClient;
 pub use screen::{check_status, reported_states, Picture, ScreenStatus, TextRow};
 pub use serial::{parse_line, Counter, EventKind, LineSplitter, SerialEvent};
 pub use session::{
-    classify_landing, BootEnd, BootRequest, BootSession, BootTranscript, KillLanding, Screendump,
+    classify_landing, BootEnd, BootRequest, BootSession, BootTranscript, KillLanding, Retained,
+    Screendump,
 };
 pub use writelog::{read_write_log, LoggedRequest};

@@ -370,7 +370,9 @@ Any bug found during the milestone gets its own row before it is fixed.
 ### Rows and the host tests that check them
 
 Host tests are in `crates/tardis-epoch/tests/epoch`, on `tardis-slot`'s simulated
-tearing device; the QEMU rows come with build steps 5 to 7.
+tearing device. The QEMU tests are in `crates/tardis-harness/tests/qemu` and are
+listed in the second table; each runs first against the model machine in
+`crates/tardis-harness/tests/model`, where a model with the defect shows that it fails.
 
 | Row | Host test |
 |---|---|
@@ -392,6 +394,27 @@ tearing device; the QEMU rows come with build steps 5 to 7.
 
 `errors::*` covers every typed error (layouts, commits and recoveries refused, the device
 untouched where promised).
+
+| Row | QEMU test (`crates/tardis-harness/tests/qemu`) |
+|---|---|
+| Milestone 0 rows | The Milestone 0 tests, judged by the restated checkers (`check_retained`, and `check_resume_bounds` and `check_epochs_monotone` over history) |
+| Retry without a reboot, with an arena | `fault::commits_resume_after_one_failed_flush` reads every retained epoch back after the retry |
+| Retained epochs listed | `history::retained_epochs_are_listed` |
+| Boot into the past | `history::boot_into_the_past` |
+| Epoch not retained | `history::an_epoch_not_retained_is_refused` |
+| Fewer than K commits | `history::fewer_than_k_commits` |
+| Delta is small | `history::a_commit_writes_only_the_cells_that_changed`: the write log shows that a commit writes exactly the blocks of the cells whose hash changed, none the root before it refers to |
+| Read back every epoch | `history::every_retained_epoch_reads_back`: a boot into each retained epoch, then the commit the straight run made after it |
+| Kill anywhere, with history | `kill::anywhere`, `kill::epochs_never_regress`: about one boot in four names a retained epoch or one just past the window |
+| Kill inside a delta write | `history::kills_inside_a_commit_keep_the_history`; `kill::anywhere` counts the landings in block writes and fails from 50 schedules on without one |
+| Failed commit, then the past | `history::a_failed_commit_then_the_past` |
+| Halt knob after a boot into the past | `history::the_halt_knob_after_a_boot_into_the_past` |
+| Naming the newest epoch | `history::naming_the_newest_changes_no_bytes` |
+| Abandoned commit | `history::an_abandoned_commit_changes_no_live_bytes` |
+| No epoch is whole | `history::a_damaged_block_is_reported`, its third case |
+| Damaged block | `history::a_damaged_block_is_reported` |
+| Damaged slot, with history | `history::a_damaged_slot_keeps_the_history` |
+| Determinism, with history | `determinism::golden_history`: two runs with a boot into the past, and the digest of the live image in `tests/golden/live-with-history.txt` |
 
 ## Contract between kernel and harness
 
@@ -451,9 +474,14 @@ lines, the `resume_epoch` knob, `NO SUCH EPOCH`, `# DAMAGED BLOCK`, the arena si
 golden digests written again on purpose. The harness parses the new lines, accepts
 arena images and the new first-commit rule, and the Milestone 0 rows pass against the
 new kernel with the flush numbers moved (1 after the blocks, 2 after the root's
-payload, 3 final). Step 5, the Milestone 1 scenarios, and step 8 are next; so is the
-history-aware restatement of `check_resume_bounds` and a model machine that writes
-roots.
+payload, 3 final).
+
+Step 5 is done, after the kernel rather than before it: the model machine commits and
+recovers through `tardis-epoch`, the checkers are restated over history, every QEMU
+row above has a scenario that passes against the model and the kernel, and each new
+checker and scenario is shown to fail for a model with the defect. The kill schedules
+mix in boots into the past; 200 of them have run locally without a failure, with 65 of
+397 kills in the block writes of a commit. Step 8, the recorded demo, is next.
 
 ## Open decisions
 

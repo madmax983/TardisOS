@@ -56,7 +56,9 @@ the map from RED table rows to tests.
 - A screendump can catch the kernel between the two rows of a screen update or in the
   middle of a glyph. `Picture::status` or `check_status` refuses such a picture; take
   another one, as `display::the_screen_follows_the_counter_across_a_kill` and the demo
-  recorder do. The screen changes only at the boot report and after a `COMMIT`.
+  recorder do. The screen changes only at the boot report and after a `COMMIT`. The
+  boot's first screen is drawn after the `RETAIN` lines, so a picture taken at the
+  boot report can catch a screen not drawn yet; take it at the first `TICK`.
 - `src/screen.rs` compiles the kernel's `font.rs` by path and repeats the layout
   constants of the kernel's `framebuffer.rs`. Change the layout in both.
 - QEMU option lists split at commas; a comma in a path is doubled (`escape_commas`).
@@ -68,15 +70,25 @@ the map from RED table rows to tests.
   not counted on a healthy device: flush 1 of a boot is the one after the first
   commit's arena blocks, flush 2 the one after its root's payload, flush 3 its final
   flush. (In Milestone 0 there were no blocks: 1 was after the payload, 2 the final
-  flush.) The model machine counts the same way: its commit writes one arena block of
-  zeros and flushes before `commit_exec`.
-- The model machine still writes Milestone 0 checkpoints, not roots: it prints no
-  `RETAIN` line and reads no `resume_epoch` knob. `DiskImage::root_blocks` treats a
-  checkpoint whose cells are not entries as referring to no arena block. A scenario
-  about retained epochs needs the model to speak Milestone 1 first.
-- `KillLanding`'s arena rule (arena changed, both slots not) compares with the image
-  before the boot. A kill inside the blocks of a later commit of the same boot reads as
-  `BetweenCommits`, as in Milestone 0.
+  flush.) The model machine counts the same way: it commits through `commit_epoch`.
+- The model machine commits and recovers through `tardis-epoch` with K =
+  `DEFAULT_RETENTION` and nine cells. Its delta is two or three blocks, the kernel's
+  three of 37; scenarios compare cells by hash and never by count.
+- A boot killed while it printed its `RETAIN` lines has listed only the oldest epochs.
+  The checkers judge the newest epoch, the window and "the resumed epoch is listed"
+  only for a boot that printed a `TICK`, `COMMIT` or `HALT` after its report
+  (`BootTranscript::listed_all`).
+- The kernel commits about every ten `TICK`s and the model every twenty: a scenario
+  that counts epochs must not assume the two age out the same epochs. Take epoch
+  numbers from the image (`root_entries`) or the transcript.
+- `TARDIS_K` tells the scenarios the retention the ISO was built with (default 8).
+- `KillSchedule::past` is drawn after the plans, so adding it did not change which
+  plans a seed names; a log written before it records schedules without boots into the
+  past.
+- `KillLanding::InBlockWrites` compares with the image before the boot: changed arena
+  blocks the root after the boot does not refer to. When a boot committed so often that
+  one of its own epochs aged out, its blocks cannot be told apart and the kill reads as
+  `BetweenCommits`.
 - The image geometry is two slots of `slot-sectors.txt` and an arena of
   `arena-sectors.txt`; `DiskImage::open` takes the slot size from the file and the
   arena from the file length. `DiskImage::digests` covers the slots only.

@@ -45,6 +45,7 @@ fn rig(dir: &Path, settings: &[(&'static str, &str)]) -> Rig {
             max_commits: NonZeroU32::new(3).unwrap(),
             max_event_delay: Duration::from_millis(8),
             max_disk_changes: NonZeroU32::new(3).unwrap(),
+            max_past_depth: Some(9),
         },
     }
 }
@@ -96,6 +97,10 @@ fn kill_anywhere_and_epochs_never_regress() {
     assert!(results.iter().all(|r| !r.landings.is_empty()));
     let (before, after) = scenarios::kills_inside_commits(&results);
     assert!(before + after > 0, "no kill landed inside a commit");
+    assert!(
+        scenarios::kills_in_block_writes(&results) > 0,
+        "no kill landed in block writes"
+    );
     scenarios::ensure_kills_met_commits(&results).unwrap();
 }
 
@@ -117,8 +122,12 @@ fn a_long_run_whose_kills_all_missed_the_commits_is_not_a_pass() {
     );
     long.push(result(KillLanding::Unacknowledged));
     long.push(result(KillLanding::BeforeCommitPoint));
+    let error = scenarios::ensure_kills_met_commits(&long).unwrap_err();
+    assert!(error.to_string().contains("block writes"), "{error}");
+    long.push(result(KillLanding::InBlockWrites));
     scenarios::ensure_kills_met_commits(&long).unwrap();
     assert_eq!(scenarios::kills_inside_commits(&long), (1, 1));
+    assert_eq!(scenarios::kills_in_block_writes(&long), 1);
 }
 
 #[test]
@@ -223,6 +232,336 @@ async fn a_different_interval_gives_different_bytes() {
         .await
         .unwrap();
     assert_ne!(digests, b.digests().unwrap());
+}
+
+// ---------------------------------------------------------------------------------------
+// History: the rows of `docs/milestone-1.md`, against a machine that keeps the contract
+// ---------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn fewer_than_k_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::fewer_than_k_commits(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn retained_epochs_are_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::retained_epochs_are_listed(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn boot_into_the_past() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::boot_into_the_past(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_epoch_not_retained_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::an_epoch_not_retained_is_refused(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_commit_writes_only_the_cells_that_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::a_commit_writes_only_the_cells_that_changed(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn every_retained_epoch_reads_back() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::every_retained_epoch_reads_back(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_damaged_block_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::a_damaged_block_is_reported(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_damaged_slot_keeps_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::a_damaged_slot_keeps_the_history(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn kills_inside_a_commit_keep_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = rig(dir.path(), &[SLOW_WRITES]);
+    scenarios::kills_inside_a_commit_keep_the_history(&rig, dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_commit_then_the_past() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::a_failed_commit_then_the_past(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_halt_knob_after_a_boot_into_the_past() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::the_halt_knob_after_a_boot_into_the_past(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn naming_the_newest_changes_no_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios::naming_the_newest_changes_no_bytes(&rig(dir.path(), &[]), dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_abandoned_commit_changes_no_live_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = rig(dir.path(), &[SLOW_WRITES]);
+    scenarios::an_abandoned_commit_changes_no_live_bytes(&rig, dir.path())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn determinism_with_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = rig(dir.path(), &[]);
+    let image = scenarios::determinism_with_history(&rig, dir.path())
+        .await
+        .unwrap();
+    let digest = image.live_digest().unwrap();
+    let golden = dir.path().join("history.txt");
+    let absent = scenarios::check_golden_history(&golden, &digest, false).unwrap_err();
+    assert!(
+        format!("{absent:#}").contains(scenarios::BLESS_ENV),
+        "{absent:#}"
+    );
+    scenarios::check_golden_history(&golden, &digest, true).unwrap();
+    scenarios::check_golden_history(&golden, &digest, false).unwrap();
+    let mismatch = scenarios::check_golden_history(&golden, "0000", false).unwrap_err();
+    assert!(
+        mismatch.to_string().contains("does not match"),
+        "{mismatch}"
+    );
+    assert!(scenarios::check_golden_history(dir.path(), &digest, true).is_err());
+
+    // A different interval is a different machine, and the golden digest says so.
+    let other = scenarios::determinism_with_history(
+        &rig_in(dir.path(), "other", &[(MODEL_INTERVAL_ENV, "21")]),
+        &dir.path().join("other"),
+    )
+    .await
+    .unwrap();
+    assert!(
+        scenarios::check_golden_history(&golden, &other.live_digest().unwrap(), false).is_err()
+    );
+}
+
+/// A rig like [`rig`] whose images go into the subdirectory `name` of `dir`.
+fn rig_in(dir: &Path, name: &str, settings: &[(&'static str, &str)]) -> Rig {
+    let sub = dir.join(name);
+    std::fs::create_dir_all(&sub).unwrap();
+    rig(&sub, settings)
+}
+
+// ---------------------------------------------------------------------------------------
+// History: machines that break the contract are caught
+// ---------------------------------------------------------------------------------------
+
+/// The message of a scenario that must fail for the model with `fault`.
+async fn fails_with<F, Fut>(fault: &str, settings: &[(&'static str, &str)], scenario: F) -> String
+where
+    F: FnOnce(Rig, std::path::PathBuf) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = vec![(MODEL_FAULT_ENV, fault)];
+    env.extend_from_slice(settings);
+    let faulty = rig(dir.path(), &env);
+    let error = scenario(faulty, dir.path().to_owned()).await.unwrap_err();
+    // The directory must outlive the scenario.
+    drop(dir);
+    format!("{error:#}")
+}
+
+#[tokio::test]
+async fn a_machine_that_lists_wrong_counters_is_caught() {
+    let message = fails_with("retain-wrong-counter", &[], |rig, dir| async move {
+        scenarios::retained_epochs_are_listed(&rig, &dir).await
+    })
+    .await;
+    assert!(
+        message.contains("expected the last 8 epochs as RETAIN lines"),
+        "{message}"
+    );
+    let message = fails_with("retain-wrong-counter", &[], |rig, dir| async move {
+        let session = rig.blank(&dir, "c.img")?;
+        let a = session.boot(&BootRequest::halt_after(Epoch(2))).await?;
+        let b = session.boot(&BootRequest::halt_after(Epoch(3))).await?;
+        let violations = check_all(&[a, b], CheckOptions::default());
+        anyhow::ensure!(violations.is_empty(), "{violations:?}");
+        Ok(())
+    })
+    .await;
+    assert!(message.contains("RetainMismatch"), "{message}");
+}
+
+#[tokio::test]
+async fn a_machine_that_lists_wrong_parents_is_caught() {
+    let message = fails_with("retain-wrong-parent", &[], |rig, dir| async move {
+        scenarios::boot_into_the_past(&rig, &dir).await
+    })
+    .await;
+    assert!(message.contains("expected RETAIN 6 2"), "{message}");
+}
+
+#[tokio::test]
+async fn a_machine_that_lists_only_the_newest_epoch_is_caught() {
+    let message = fails_with("retain-only-newest", &[], |rig, dir| async move {
+        scenarios::fewer_than_k_commits(&rig, &dir).await
+    })
+    .await;
+    assert!(
+        message.contains("after 3 commits, expected the RETAIN lines"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_machine_that_keeps_one_epoch_too_many_is_caught() {
+    let message = fails_with("keep-one-more", &[], |rig, dir| async move {
+        let session = rig.blank(&dir, "more.img")?;
+        let a = session.boot(&BootRequest::halt_after(Epoch(10))).await?;
+        let b = session.boot(&BootRequest::halt_after(Epoch(11))).await?;
+        let violations = check_all(&[a, b], CheckOptions::default());
+        anyhow::ensure!(violations.is_empty(), "{violations:?}");
+        Ok(())
+    })
+    .await;
+    assert!(message.contains("TooManyRetained"), "{message}");
+    let message = fails_with("keep-one-more", &[], |rig, dir| async move {
+        scenarios::retained_epochs_are_listed(&rig, &dir).await
+    })
+    .await;
+    assert!(message.contains("RETAIN lines"), "{message}");
+}
+
+#[tokio::test]
+async fn a_machine_that_ignores_the_resume_knob_is_caught() {
+    let message = fails_with("ignore-resume-knob", &[], |rig, dir| async move {
+        scenarios::boot_into_the_past(&rig, &dir).await
+    })
+    .await;
+    assert!(
+        message.contains("asked for epoch 2: expected RESUME 2 40"),
+        "{message}"
+    );
+    let message = fails_with("ignore-resume-knob", &[], |rig, dir| async move {
+        let session = rig.blank(&dir, "knob.img")?;
+        let a = session.boot(&BootRequest::halt_after(Epoch(3))).await?;
+        let b = session
+            .boot(&BootRequest::halt_after(Epoch(4)).with_resume_epoch(Epoch(1)))
+            .await?;
+        let violations = check_all(&[a, b], CheckOptions::default());
+        anyhow::ensure!(violations.is_empty(), "{violations:?}");
+        Ok(())
+    })
+    .await;
+    assert!(message.contains("ResumeNotNamed"), "{message}");
+}
+
+#[tokio::test]
+async fn a_machine_that_falls_back_to_the_newest_epoch_is_caught() {
+    let message = fails_with("fall-back-to-newest", &[], |rig, dir| async move {
+        scenarios::an_epoch_not_retained_is_refused(&rig, &dir).await
+    })
+    .await;
+    assert!(message.contains("expected NO SUCH EPOCH 1"), "{message}");
+}
+
+#[tokio::test]
+async fn a_machine_that_resumes_the_newest_store_is_caught() {
+    let message = fails_with("resume-newest-store", &[], |rig, dir| async move {
+        scenarios::every_retained_epoch_reads_back(&rig, &dir).await
+    })
+    .await;
+    assert!(message.contains("expected RESUME 3 60"), "{message}");
+    let message = fails_with("resume-newest-store", &[], |rig, dir| async move {
+        let session = rig.blank(&dir, "store.img")?;
+        let a = session.boot(&BootRequest::halt_after(Epoch(3))).await?;
+        let b = session
+            .boot(&BootRequest::halt_after(Epoch(4)).with_resume_epoch(Epoch(1)))
+            .await?;
+        let violations = check_all(&[a, b], CheckOptions::default());
+        anyhow::ensure!(violations.is_empty(), "{violations:?}");
+        Ok(())
+    })
+    .await;
+    assert!(message.contains("ResumeCounterMismatch"), "{message}");
+}
+
+#[tokio::test]
+async fn a_machine_that_rewrites_every_cell_is_caught() {
+    let message = fails_with("rewrite-every-cell", &[], |rig, dir| async move {
+        scenarios::a_commit_writes_only_the_cells_that_changed(&rig, &dir).await
+    })
+    .await;
+    assert!(
+        message.contains("commit 2 wrote the arena blocks"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_machine_that_writes_in_place_is_caught() {
+    let message = fails_with("write-in-place", &[], |rig, dir| async move {
+        scenarios::a_commit_writes_only_the_cells_that_changed(&rig, &dir).await
+    })
+    .await;
+    assert!(
+        message.contains("commit 2 wrote the arena blocks"),
+        "{message}"
+    );
+    let message = fails_with("write-in-place", &[], |rig, dir| async move {
+        scenarios::boot_into_the_past(&rig, &dir).await
+    })
+    .await;
+    // The parent epoch no longer reads back: the boot into it finds a damaged block.
+    assert!(
+        message.contains("expected RESUME 2 40") && message.contains("DAMAGED BLOCK"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_machine_that_hides_damage_is_caught() {
+    let message = fails_with("silent-damage", &[], |rig, dir| async move {
+        scenarios::a_damaged_block_is_reported(&rig, &dir).await
+    })
+    .await;
+    assert!(message.contains("DAMAGED BLOCK"), "{message}");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -348,9 +687,9 @@ fn a_forgetful_machine_fails_the_kill_schedules() {
             .contains("NO VALID CHECKPOINT although COMMIT"),
         "{error}"
     );
-    // It reports epoch 0 at every boot, so its epochs never go backward: the reset
-    // check is the one that catches it.
-    scenarios::ensure_schedules_hold(&results, |r| &r.epochs).unwrap();
+    // The reset check catches it in every schedule. (Its epochs go backward only
+    // where a boot that named an epoch it does not retain listed the retained ones
+    // before a later boot forgot them.)
     assert!(std::fs::read_to_string(&path)
         .unwrap()
         .contains("FAIL seed="));
@@ -384,12 +723,19 @@ async fn a_machine_that_acknowledges_too_early_is_caught() {
     assert!(
         matches!(
             violations[..],
-            [Violation::ResumeBehindCommit {
-                boot: 2,
-                epoch: Epoch(1),
-                committed_epoch: Epoch(2),
-                ..
-            }]
+            [
+                Violation::ResumeBehindCommit {
+                    boot: 2,
+                    epoch: Epoch(1),
+                    committed_epoch: Epoch(2),
+                    ..
+                },
+                Violation::RetainedBehindCommit {
+                    boot: 2,
+                    newest: Epoch(1),
+                    committed: Epoch(2),
+                }
+            ]
         ),
         "{violations:?}"
     );
@@ -660,6 +1006,7 @@ async fn a_schedule_ends_with_a_boot_that_shows_what_was_left() {
             KillPlan::AfterSpawn(Duration::ZERO),
             KillPlan::at_first(EventKind::Tick),
         ],
+        past: vec![],
     };
     let boots = session.run_schedule(&schedule).await.unwrap();
     assert_eq!(boots.len(), 4);

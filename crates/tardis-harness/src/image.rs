@@ -16,11 +16,14 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
-use tardis_epoch::{decode_entry, BlockNo};
+use tardis_epoch::{
+    decode_entry, read_epoch, read_root, BlockNo, EntryImage, EpochError, Layout, Retention,
+    Snapshot, BLOCK_SECTORS,
+};
 use tardis_slot::codec::SECTOR_SIZE;
 use tardis_slot::image::decode_header_exec;
 use tardis_slot::{
-    decode_slot, recover_exec, BlockDevice, CheckpointImage, DecodeError, DevError, Epoch,
+    decode_slot, recover_exec, BlockDevice, CellId, CheckpointImage, DecodeError, DevError, Epoch,
     Geometry, Lba, SlotId,
 };
 
@@ -490,42 +493,141 @@ impl DiskImage {
         recover_exec(&mut device).with_context(|| format!("recovering {}", self.path.display()))
     }
 
-    /// The arena blocks the recovered root refers to, from every entry it retains.
+    /// The entries of the recovered root, oldest first.
     ///
-    /// `None` when no slot holds a valid checkpoint. The empty set when the checkpoint
-    /// is not a root, as a checkpoint of the model machine is not: no cell is the
-    /// encoding of an entry, so nothing in the arena is part of it. The entries are
-    /// decoded with `tardis-epoch`'s codec, the one the kernel commits with.
+    /// `None` when no slot holds a valid checkpoint. An empty list when the checkpoint is
+    /// not a root: no cell is the encoding of an entry. The entries are decoded with
+    /// `tardis-epoch`'s codec, the one the kernel commits with.
     ///
     /// # Errors
     ///
     /// When the file cannot be read, and when some cells of the checkpoint are entries
     /// and others are not.
+    pub fn root_entries(&self) -> Result<Option<Vec<EntryImage>>> {
+        self.recover()?
+            .map(|(_, checkpoint)| entries_of(&checkpoint))
+            .transpose()
+            .with_context(|| self.path.display().to_string())
+    }
+
+    /// The arena blocks the recovered root refers to, from every entry it retains.
+    ///
+    /// `None` when no slot holds a valid checkpoint; the empty set when the checkpoint is
+    /// not a root (see [`root_entries`](Self::root_entries)).
+    ///
+    /// # Errors
+    ///
+    /// As [`root_entries`](Self::root_entries).
     pub fn root_blocks(&self) -> Result<Option<BTreeSet<BlockNo>>> {
-        let Some((_, checkpoint)) = self.recover()? else {
+        Ok(self.root_entries()?.map(|entries| blocks_of(&entries)))
+    }
+
+    /// Reads every epoch the recovered root retains back from the arena, as recovery
+    /// does: each block is checked against the length and hash in its entry. Oldest
+    /// first; the inner `Err` is the [`EpochError`] of an epoch that does not read back
+    /// (`EpochError::Damaged` names the block).
+    ///
+    /// `None` when no slot holds a valid checkpoint. The layout is the one a kernel
+    /// with `retention` and the root's cells uses.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read, the root holds no entry, or the layout of
+    /// `retention` and the root's cells does not accept the image.
+    pub fn read_back(&self, retention: Retention) -> Result<Option<Vec<ReadBack>>> {
+        let Some(entries) = self.root_entries()? else {
             return Ok(None);
         };
-        let entries: Vec<_> = checkpoint
-            .cells
-            .iter()
-            .filter_map(|(_, value)| decode_entry(value))
-            .collect();
-        if entries.is_empty() {
-            return Ok(Some(BTreeSet::new()));
-        }
-        ensure!(
-            entries.len() == checkpoint.cells.len(),
-            "{}: {} of the {} cells of the checkpoint are entries; a root holds entries only",
-            self.path.display(),
-            entries.len(),
-            checkpoint.cells.len()
-        );
+        let first = entries
+            .first()
+            .with_context(|| format!("{}: the checkpoint is not a root", self.path.display()))?;
+        let cells: Vec<CellId> = first.cells.iter().map(|(id, _)| *id).collect();
+        let layout = Layout::new(self.geometry, retention, cells)
+            .map_err(|error| anyhow::anyhow!("{}: the layout: {error}", self.path.display()))?;
+        let mut device =
+            FileDevice::open_with_slot_sectors(&self.path, self.geometry.slot_sectors)?;
+        let root = read_root(&mut device, &layout)
+            .map_err(|error| anyhow::anyhow!("{}: the root: {error}", self.path.display()))?
+            .with_context(|| format!("{}: the root is gone", self.path.display()))?;
         Ok(Some(
             entries
                 .iter()
-                .flat_map(|entry| entry.cells.iter().map(|(_, reference)| reference.block))
+                .map(|entry| ReadBack {
+                    epoch: entry.epoch,
+                    store: read_epoch(&mut device, &layout, &root, entry.epoch),
+                })
                 .collect(),
         ))
+    }
+
+    /// Damages one arena block: its eight sectors. Returns the byte range of the file
+    /// that was overwritten.
+    ///
+    /// # Errors
+    ///
+    /// When the block is outside the arena or the file cannot be read or written.
+    pub fn corrupt_block(&self, block: BlockNo, damage: Damage) -> Result<Range<u64>> {
+        let arena = arena_range(self.geometry)?;
+        let block_bytes = BLOCK_SECTORS * SECTOR;
+        let start = block
+            .0
+            .checked_mul(block_bytes)
+            .and_then(|offset| offset.checked_add(arena.start))
+            .context("the block's offset overflows")?;
+        let end = start
+            .checked_add(block_bytes)
+            .filter(|end| *end <= arena.end)
+            .with_context(|| format!("block {} is outside the arena", block.0))?;
+        let mut bytes = self.read_bytes()?;
+        let range = usize::try_from(start)?..usize::try_from(end)?;
+        apply_damage(&mut bytes[range.clone()], damage);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .with_context(|| format!("opening {} for writing", self.path.display()))?;
+        file.seek(SeekFrom::Start(start))
+            .and_then(|_| file.write_all(&bytes[range]))
+            .and_then(|()| file.sync_all())
+            .with_context(|| format!("writing {}", self.path.display()))?;
+        Ok(start..end)
+    }
+
+    /// The BLAKE3 digest of the live image: both slots, then every arena block that
+    /// the root of either valid slot refers to, in ascending block order.
+    ///
+    /// This is what the determinism claim of Milestone 1 is about. Free blocks may hold
+    /// stale bytes of abandoned commits and are left out.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read, or a slot holds a checkpoint that is partly a root.
+    pub fn live_digest(&self) -> Result<String> {
+        let bytes = self.read_bytes()?;
+        let mut blocks = BTreeSet::new();
+        let mut hasher = blake3::Hasher::new();
+        for slot in [SlotId::A, SlotId::B] {
+            let range = slot_range(self.geometry, slot)?;
+            let part = &bytes[usize::try_from(range.start)?..usize::try_from(range.end)?];
+            hasher.update(part);
+            if let Ok(checkpoint) = decode_slot(part) {
+                blocks.extend(blocks_of(&entries_of(&checkpoint)?));
+            }
+        }
+        let arena = arena_range(self.geometry)?;
+        let block_bytes = BLOCK_SECTORS * SECTOR;
+        for block in blocks {
+            let start = block
+                .0
+                .checked_mul(block_bytes)
+                .and_then(|offset| offset.checked_add(arena.start))
+                .context("a block offset overflows")?;
+            let range = usize::try_from(start)?..usize::try_from(start + block_bytes)?;
+            let part = bytes
+                .get(range)
+                .with_context(|| format!("block {} is outside the image", block.0))?;
+            hasher.update(part);
+        }
+        Ok(hasher.finalize().to_hex().to_string())
     }
 
     /// Damages a region of one slot and returns the byte range of the file that was
@@ -684,6 +786,126 @@ pub fn ensure_no_checkpoint(image: &DiskImage) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// One epoch of a root read back from the arena ([`DiskImage::read_back`]).
+#[derive(Debug)]
+pub struct ReadBack {
+    /// The retained epoch.
+    pub epoch: Epoch,
+    /// Its store, or why it does not read back.
+    pub store: Result<Snapshot, EpochError>,
+}
+
+/// The entries of a checkpoint that is a root, in cell order (oldest first). The empty
+/// list when no cell is an entry, as for a checkpoint of Milestone 0.
+///
+/// # Errors
+///
+/// When some cells are entries and others are not.
+pub fn entries_of(checkpoint: &CheckpointImage) -> Result<Vec<EntryImage>> {
+    let entries: Vec<_> = checkpoint
+        .cells
+        .iter()
+        .filter_map(|(_, value)| decode_entry(value))
+        .collect();
+    ensure!(
+        entries.is_empty() || entries.len() == checkpoint.cells.len(),
+        "{} of the {} cells of the checkpoint are entries; a root holds entries only",
+        entries.len(),
+        checkpoint.cells.len()
+    );
+    Ok(entries)
+}
+
+/// Every arena block the entries refer to.
+#[must_use]
+pub fn blocks_of(entries: &[EntryImage]) -> BTreeSet<BlockNo> {
+    entries
+        .iter()
+        .flat_map(|entry| entry.cells.iter().map(|(_, reference)| reference.block))
+        .collect()
+}
+
+/// The arena blocks whose bytes differ between two images of `geometry`.
+///
+/// # Errors
+///
+/// When either is not an image of `geometry`.
+pub fn changed_blocks(
+    before: &[u8],
+    after: &[u8],
+    geometry: Geometry,
+) -> Result<BTreeSet<BlockNo>> {
+    let total = image_len(geometry)?;
+    ensure!(
+        before.len() as u64 == total && after.len() as u64 == total,
+        "the images are {} and {} bytes, the geometry needs {total}",
+        before.len(),
+        after.len()
+    );
+    let arena = arena_range(geometry)?;
+    let start = usize::try_from(arena.start)?;
+    let block_bytes = usize::try_from(BLOCK_SECTORS * SECTOR)?;
+    Ok(before[start..]
+        .chunks(block_bytes)
+        .zip(after[start..].chunks(block_bytes))
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(index, _)| BlockNo(index as u64))
+        .collect())
+}
+
+/// The entries of the root that recovery finds in the image `bytes` of `geometry`:
+/// `None` without a valid checkpoint, the empty list for a checkpoint that is not a
+/// root (see [`entries_of`]).
+///
+/// # Errors
+///
+/// When `bytes` is not an image of `geometry`, or the checkpoint is partly a root.
+pub fn root_entries_in(bytes: &[u8], geometry: Geometry) -> Result<Option<Vec<EntryImage>>> {
+    let total = image_len(geometry)?;
+    ensure!(
+        bytes.len() as u64 == total,
+        "image is {} bytes, the geometry needs {total}",
+        bytes.len()
+    );
+    let mut device = BytesDevice { bytes, geometry };
+    recover_exec(&mut device)
+        .map_err(|error| anyhow::anyhow!("recovering from bytes: {error}"))?
+        .map(|(_, checkpoint)| entries_of(&checkpoint))
+        .transpose()
+}
+
+/// An image in memory as a read-only block device.
+struct BytesDevice<'a> {
+    bytes: &'a [u8],
+    geometry: Geometry,
+}
+
+impl BlockDevice for BytesDevice<'_> {
+    fn geometry(&self) -> Geometry {
+        self.geometry
+    }
+
+    fn read_sector(&mut self, lba: Lba) -> Result<[u8; SECTOR_SIZE], DevError> {
+        let start = usize::try_from(lba.0)
+            .ok()
+            .and_then(|lba| lba.checked_mul(SECTOR_SIZE))
+            .ok_or(DevError::OutOfRange(lba))?;
+        self.bytes
+            .get(start..start.saturating_add(SECTOR_SIZE))
+            .and_then(|sector| <[u8; SECTOR_SIZE]>::try_from(sector).ok())
+            .ok_or(DevError::OutOfRange(lba))
+    }
+
+    fn write_sector(&mut self, _lba: Lba, _data: &[u8; SECTOR_SIZE]) -> Result<(), DevError> {
+        Err(DevError::Io)
+    }
+
+    fn flush(&mut self) -> Result<(), DevError> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

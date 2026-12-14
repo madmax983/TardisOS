@@ -299,7 +299,6 @@ pub fn check_status(status: ScreenStatus, boot: &BootTranscript) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::BootEnd;
 
     const WIDTH: usize = 640;
     const HEIGHT: usize = 240;
@@ -355,12 +354,7 @@ mod tests {
     }
 
     fn boot(events: Vec<SerialEvent>) -> BootTranscript {
-        BootTranscript {
-            events,
-            tail: Vec::new(),
-            end: BootEnd::Killed,
-            stderr: String::new(),
-        }
+        BootTranscript::killed(events)
     }
 
     fn commit(epoch: u64, counter: u64) -> SerialEvent {

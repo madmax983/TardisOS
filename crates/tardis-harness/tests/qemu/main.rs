@@ -1,4 +1,5 @@
-//! The QEMU rows of the RED table in `docs/milestone-0.md`, against the kernel.
+//! The QEMU rows of the RED tables in `docs/milestone-0.md` and `docs/milestone-1.md`,
+//! against the kernel.
 //!
 //! Every test boots the ISO that `scripts/build-kernel.sh` builds (or the one named by
 //! `TARDIS_ISO`) under QEMU, and fails with the instruction to build it when the ISO
@@ -21,7 +22,8 @@
 //! | `TARDIS_KILL_SEED` | Seed of the generator of schedule seeds | 0 |
 //! | `TARDIS_KILL_LOG` | File that receives each schedule's seed and outcome | none |
 //! | `TARDIS_FAULT_CASES` | Random sector ranges in the torn-slot test | 3 |
-//! | `TARDIS_BLESS_GOLDEN` | Write the golden digest file | unset |
+//! | `TARDIS_BLESS_GOLDEN` | Write the golden digest files | unset |
+//! | `TARDIS_K` | The retention the ISO was built with | 8 |
 //!
 //! The 1,000-schedule run of the definition of done, in ten parts that can run one
 //! after another or on different machines, and that can be interrupted and run again:
@@ -76,6 +78,8 @@ fn rig() -> Rig {
             max_event_delay: Duration::from_millis(30),
             // A commit is a handful of writes; the later ones are the header's.
             max_disk_changes: NonZeroU32::new(4).unwrap(),
+            // About one boot in four names a retained epoch, or one just past the window.
+            max_past_depth: Some(9),
         },
     }
 }
@@ -276,6 +280,131 @@ mod determinism {
         };
         pass(result.await);
     }
+
+    /// The golden digest of the live image after a run with a boot into the past.
+    fn golden_history_file() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/live-with-history.txt")
+    }
+
+    /// Milestone 1 RED table: determinism, with history. Two runs with the same boot
+    /// into the past give byte-identical devices, and the live image matches the
+    /// digest committed in `tests/golden`. Skipped, with a note, for an ISO built with
+    /// another `TARDIS_N` or `TARDIS_K`.
+    #[tokio::test]
+    async fn golden_history() {
+        let (rig, dir) = (rig(), scratch());
+        let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+        let bless = set(scenarios::BLESS_ENV);
+        let result = async {
+            let image = scenarios::determinism_with_history(&rig, dir.path()).await?;
+            if set("TARDIS_N") || set("TARDIS_K") {
+                eprintln!(
+                    "TARDIS_N or TARDIS_K is set: the golden digest is for the defaults; not \
+                     compared"
+                );
+                return Ok(());
+            }
+            scenarios::check_golden_history(&golden_history_file(), &image.live_digest()?, bless)
+        };
+        pass(result.await);
+    }
+}
+
+/// The rows of the RED table in `docs/milestone-1.md`.
+mod history {
+    use super::*;
+
+    /// Fewer than K commits: exactly those are listed.
+    #[tokio::test]
+    async fn fewer_than_k_commits() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::fewer_than_k_commits(&rig, dir.path()).await);
+    }
+
+    /// Retained epochs listed: the last K, with parents and counters.
+    #[tokio::test]
+    async fn retained_epochs_are_listed() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::retained_epochs_are_listed(&rig, dir.path()).await);
+    }
+
+    /// Boot into the past: E's counter, then a commit above every epoch with E as parent.
+    #[tokio::test]
+    async fn boot_into_the_past() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::boot_into_the_past(&rig, dir.path()).await);
+    }
+
+    /// Epoch not retained: reported, nothing resumed.
+    #[tokio::test]
+    async fn an_epoch_not_retained_is_refused() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::an_epoch_not_retained_is_refused(&rig, dir.path()).await);
+    }
+
+    /// Delta is small: a commit writes exactly the cells that changed.
+    #[tokio::test]
+    async fn a_commit_writes_only_the_cells_that_changed() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::a_commit_writes_only_the_cells_that_changed(&rig, dir.path()).await);
+    }
+
+    /// Read back every epoch: a boot into each retained epoch.
+    #[tokio::test]
+    async fn every_retained_epoch_reads_back() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::every_retained_epoch_reads_back(&rig, dir.path()).await);
+    }
+
+    /// Damaged block and no epoch is whole: reported, exactly the epochs that refer to
+    /// it affected.
+    #[tokio::test]
+    async fn a_damaged_block_is_reported() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::a_damaged_block_is_reported(&rig, dir.path()).await);
+    }
+
+    /// Damaged slot, with history: the older root, every epoch of it readable.
+    #[tokio::test]
+    async fn a_damaged_slot_keeps_the_history() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::a_damaged_slot_keeps_the_history(&rig, dir.path()).await);
+    }
+
+    /// Kill inside a delta write: every retained epoch survives.
+    #[tokio::test]
+    async fn kills_inside_a_commit_keep_the_history() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::kills_inside_a_commit_keep_the_history(&rig, dir.path()).await);
+    }
+
+    /// Failed commit, then the past.
+    #[tokio::test]
+    async fn a_failed_commit_then_the_past() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::a_failed_commit_then_the_past(&rig, dir.path()).await);
+    }
+
+    /// Halt knob after a boot into the past.
+    #[tokio::test]
+    async fn the_halt_knob_after_a_boot_into_the_past() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::the_halt_knob_after_a_boot_into_the_past(&rig, dir.path()).await);
+    }
+
+    /// Naming the newest epoch gives the same bytes as naming none.
+    #[tokio::test]
+    async fn naming_the_newest_changes_no_bytes() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::naming_the_newest_changes_no_bytes(&rig, dir.path()).await);
+    }
+
+    /// Abandoned commit: the live image of every later epoch is unchanged.
+    #[tokio::test]
+    async fn an_abandoned_commit_changes_no_live_bytes() {
+        let (rig, dir) = (rig(), scratch());
+        pass(scenarios::an_abandoned_commit_changes_no_live_bytes(&rig, dir.path()).await);
+    }
 }
 
 mod display {
@@ -328,9 +457,12 @@ mod display {
         let second_commit =
             KillPlan::at_event(EventKind::Commit, NonZeroU32::MIN.saturating_add(1));
 
-        // The first boot, on a blank disk: a picture at the boot report, the plug pulled
-        // at the second commit.
-        let before = shot(EventKind::BootReport, "before");
+        // The first boot, on a blank disk: a picture at the first TICK, the plug pulled
+        // at the second commit. Not at the boot report: the kernel draws its first
+        // screen only after the RETAIN lines, and on a loaded host a picture taken at
+        // the report caught a screen not drawn yet in every attempt. The first TICK is
+        // printed at the first stop of the task, long after that drawing.
+        let before = shot(EventKind::Tick, "before");
         let first = session
             .boot(&BootRequest::kill(second_commit).with_screendump(before.clone()))
             .await?;

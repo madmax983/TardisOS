@@ -1,4 +1,5 @@
-//! The QEMU rows of the RED table in `docs/milestone-0.md`, written against a [`Rig`].
+//! The QEMU rows of the RED tables in `docs/milestone-0.md` and `docs/milestone-1.md`,
+//! written against a [`Rig`].
 //!
 //! `tests/qemu` runs every scenario against the kernel under QEMU. `tests/model` runs
 //! the same code against the model machine, which shows that a machine that keeps the
@@ -9,6 +10,7 @@
 )]
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -16,17 +18,18 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, ensure, Context, Result};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
-use tardis_epoch::{BlockNo, BLOCK_SECTORS};
+use tardis_epoch::{BlockNo, EntryImage, Retention, BLOCK_SECTORS};
 use tardis_harness::check::COMMIT_FAILED;
-use tardis_harness::image::{ensure_no_checkpoint, slot_range};
+use tardis_harness::image::{blocks_of, ensure_no_checkpoint, slot_range};
+use tardis_harness::session::classify_landing;
 use tardis_harness::{
     check_all, check_epochs_monotone, check_no_failed_commits, read_write_log, BootEnd,
     BootRequest, BootSession, BootTranscript, CheckOptions, Counter, Damage, DiskFault, DiskImage,
     EventKind, KillLanding, KillPlan, KillSchedule, Region, ScheduleLog, ScheduleOutcome,
-    ScheduleShape, Seed, SerialEvent, SlotDigests, Violation, DEFAULT_GEOMETRY,
+    ScheduleShape, Seed, SerialEvent, SlotDigests, Violation, DEFAULT_GEOMETRY, DEFAULT_RETENTION,
 };
 use tardis_slot::codec::SECTOR_SIZE;
-use tardis_slot::{Epoch, SlotId};
+use tardis_slot::{CellId, Epoch, SlotId};
 
 /// The machine under test and how to drive it.
 pub struct Rig {
@@ -139,7 +142,7 @@ fn ensure_no_violations(boots: &[BootTranscript]) -> Result<()> {
 /// As [`ensure_no_violations`], for boots of which the one at index `faulty` was given
 /// a [`DiskFault`]: that boot may report failed commits, the others may not.
 fn ensure_no_violations_with_fault(boots: &[BootTranscript], faulty: Option<usize>) -> Result<()> {
-    let mut violations = check_all(boots, CheckOptions::default());
+    let mut violations = check_all(boots, options()?);
     violations.extend(check_no_failed_commits(boots).into_iter().filter(|found| {
         !matches!(found, Violation::FailedCommitWithoutFault { boot, .. } if Some(*boot) == faulty)
     }));
@@ -380,32 +383,48 @@ pub struct ScheduleResult {
     pub landings: Vec<KillLanding>,
 }
 
-/// How many kills of `results` found a commit in flight: before its commit point, and
-/// after it but before the acknowledgement.
+/// How many kills of `results` landed as `wanted`.
+fn landings(results: &[ScheduleResult], wanted: KillLanding) -> usize {
+    results
+        .iter()
+        .flat_map(|result| &result.landings)
+        .filter(|landing| **landing == wanted)
+        .count()
+}
+
+/// How many kills of `results` found a commit's slot write in flight: before its
+/// commit point, and after it but before the acknowledgement.
 pub fn kills_inside_commits(results: &[ScheduleResult]) -> (usize, usize) {
-    let count = |wanted: KillLanding| {
-        results
-            .iter()
-            .flat_map(|result| &result.landings)
-            .filter(|landing| **landing == wanted)
-            .count()
-    };
     (
-        count(KillLanding::BeforeCommitPoint),
-        count(KillLanding::Unacknowledged),
+        landings(results, KillLanding::BeforeCommitPoint),
+        landings(results, KillLanding::Unacknowledged),
     )
+}
+
+/// How many kills of `results` landed in the block writes of a commit, before it wrote
+/// its root.
+pub fn kills_in_block_writes(results: &[ScheduleResult]) -> usize {
+    landings(results, KillLanding::InBlockWrites)
 }
 
 /// From how many schedules on a run must have met a commit ([`ensure_kills_met_commits`]).
 pub const SCHEDULES_THAT_MUST_MEET_A_COMMIT: usize = 50;
 
 /// Fails when a run of [`SCHEDULES_THAT_MUST_MEET_A_COMMIT`] schedules or more had no
-/// kill inside a commit: such a run passes without having tested a cut commit.
+/// kill inside a commit, or none in the block writes of a commit: such a run passes
+/// without having tested a cut commit.
 pub fn ensure_kills_met_commits(results: &[ScheduleResult]) -> Result<()> {
     let (before, after) = kills_inside_commits(results);
+    let blocks = kills_in_block_writes(results);
+    let long = results.len() >= SCHEDULES_THAT_MUST_MEET_A_COMMIT;
     ensure!(
-        results.len() < SCHEDULES_THAT_MUST_MEET_A_COMMIT || before + after > 0,
+        !long || before + after + blocks > 0,
         "none of the kills of {} schedules landed inside a commit",
+        results.len()
+    );
+    ensure!(
+        !long || blocks > 0,
+        "none of the kills of {} schedules landed in the block writes of a commit",
         results.len()
     );
     Ok(())
@@ -454,6 +473,7 @@ pub fn kill_campaign_with(
     };
     let mut runner =
         TestRunner::new_with_rng(config, TestRng::from_seed(RngAlgorithm::ChaCha, &seed));
+    let options = options()?;
     // The runner takes a `Fn`: what the cases change is behind cells.
     let log = RefCell::new(log);
     let results = RefCell::new(Vec::new());
@@ -485,7 +505,7 @@ pub fn kill_campaign_with(
         let epochs = check_epochs_monotone(&boots);
         // No schedule injects a device fault, so a commit reported as failed is a
         // violation as well.
-        let kill_anywhere: Vec<Violation> = check_all(&boots, CheckOptions::default())
+        let kill_anywhere: Vec<Violation> = check_all(&boots, options)
             .into_iter()
             .filter(|violation| !epochs.contains(violation))
             .chain(check_no_failed_commits(&boots))
@@ -532,11 +552,13 @@ pub fn kill_campaign_with(
     let results = results.into_inner();
     let kills: usize = results.iter().map(|result| result.landings.len()).sum();
     let (before, after) = kills_inside_commits(&results);
+    let blocks = kills_in_block_writes(&results);
     eprintln!(
-        "{} schedules run, {kills} kills: {before} inside a commit before its commit point, \
-         {after} after the commit point and before the acknowledgement, {} between commits",
+        "{} schedules run, {kills} kills: {blocks} in the block writes of a commit, {before} \
+         inside a commit before its commit point, {after} after the commit point and before \
+         the acknowledgement, {} between commits",
         results.len(),
-        kills - before - after
+        kills - blocks - before - after
     );
     Ok(results)
 }
@@ -956,6 +978,9 @@ pub async fn commits_resume_after_one_failed_flush(rig: &Rig, dir: &Path) -> Res
         );
         ensure_no_violations_with_fault(&[base.boot.clone(), failing, healthy], Some(1))
             .with_context(|| what.clone())?;
+        // The retry wrote its blocks next to those of the failed commit and of the
+        // epochs before it: every retained epoch still reads back.
+        ensure_reads_back(session.disk(), &what)?;
         std::fs::remove_file(session.disk().path())?;
     }
     Ok(())
@@ -1311,6 +1336,875 @@ pub fn check_golden(file: &Path, epoch: u64, digests: &SlotDigests, bless: bool)
         file.display(),
         lines(&found),
         lines(&expected)
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// History: the rows of the RED table in `docs/milestone-1.md`
+// ---------------------------------------------------------------------------------------
+
+/// K, the number of epochs a root retains: `TARDIS_K`, as for the kernel's build, or
+/// [`DEFAULT_RETENTION`].
+pub fn retention() -> Result<u64> {
+    env_number("TARDIS_K", DEFAULT_RETENTION)
+}
+
+/// The options the checkers run with: the retention of [`retention`].
+pub fn options() -> Result<CheckOptions> {
+    Ok(CheckOptions {
+        retention: retention()?,
+        ..CheckOptions::default()
+    })
+}
+
+/// The `RETAIN` lines of a boot, as `(epoch, parent, counter)`.
+fn listed(boot: &BootTranscript) -> Vec<(u64, u64, Counter)> {
+    boot.retained()
+        .iter()
+        .map(|line| (line.epoch.0, line.parent.0, line.counter))
+        .collect()
+}
+
+/// The `RETAIN` lines a boot must print after a run that committed `commits`, one
+/// epoch after the other from a blank image: the last K, each with the epoch before it
+/// as its parent and the counter of its `COMMIT`.
+fn expected_listing(commits: &[(Epoch, Counter)], k: u64) -> Vec<(u64, u64, Counter)> {
+    let skip = commits
+        .len()
+        .saturating_sub(usize::try_from(k).unwrap_or(usize::MAX));
+    commits[skip..]
+        .iter()
+        .map(|(epoch, counter)| (epoch.0, epoch.0 - 1, *counter))
+        .collect()
+}
+
+/// The entry of `epoch` in the root on `disk`.
+fn entry_of(disk: &DiskImage, epoch: Epoch) -> Result<EntryImage> {
+    disk.root_entries()?
+        .context("the image holds no root")?
+        .into_iter()
+        .find(|entry| entry.epoch == epoch)
+        .with_context(|| format!("the root on the image does not retain epoch {epoch}"))
+}
+
+/// The value of every cell of an entry, as its length and hash, without the blocks.
+fn values(entry: &EntryImage) -> Vec<(CellId, u64, [u8; 32])> {
+    entry
+        .cells
+        .iter()
+        .map(|(cell, reference)| (*cell, reference.len, reference.hash))
+        .collect()
+}
+
+/// Every epoch the root on `disk` retains reads back whole, read on the host. Returns
+/// the epochs.
+fn ensure_reads_back(disk: &DiskImage, what: &str) -> Result<Vec<Epoch>> {
+    let k = Retention::new(retention()?).context("TARDIS_K is 0")?;
+    let read = disk
+        .read_back(k)?
+        .with_context(|| format!("{what}: the image holds no root"))?;
+    let broken: Vec<String> = read
+        .iter()
+        .filter_map(|epoch| {
+            epoch
+                .store
+                .as_ref()
+                .err()
+                .map(|error| format!("epoch {}: {error}", epoch.epoch))
+        })
+        .collect();
+    ensure!(
+        broken.is_empty(),
+        "{what}: retained epochs do not read back: {}",
+        broken.join("; ")
+    );
+    Ok(read.iter().map(|epoch| epoch.epoch).collect())
+}
+
+/// A copy of the image of `session` named `name`, next to it.
+fn copy_of(session: &BootSession, name: &str) -> Result<DiskImage> {
+    let dir = session
+        .disk()
+        .path()
+        .parent()
+        .context("the image has no directory")?;
+    session.disk().copy_to(dir.join(name))
+}
+
+/// After fewer than K commits, a boot lists exactly those, oldest first, each with its
+/// parent and the counter of its `COMMIT`.
+pub async fn fewer_than_k_commits(rig: &Rig, dir: &Path) -> Result<()> {
+    const COMMITS: u64 = 3;
+    let k = retention()?;
+    ensure!(COMMITS < k, "TARDIS_K={k} is not more than {COMMITS}");
+    let (session, first) = committed(rig, dir, "fewer.img", COMMITS).await?;
+    let second = session
+        .boot(&BootRequest::halt_after(Epoch(COMMITS + 1)))
+        .await?;
+    let expected = expected_listing(&commits(&first), k);
+    ensure!(
+        listed(&second) == expected,
+        "after {COMMITS} commits, expected the RETAIN lines {expected:?}: {}",
+        second.summary()
+    );
+    ensure_halted(&second, Epoch(COMMITS + 1))?;
+    ensure_no_violations(&[first, second])
+}
+
+/// After a run past K commits, a boot lists the last K epochs, each with its parent and
+/// the counter its `COMMIT` announced, and the image holds exactly those.
+pub async fn retained_epochs_are_listed(rig: &Rig, dir: &Path) -> Result<()> {
+    let k = retention()?;
+    let last = k + 3;
+    let (session, first) = committed(rig, dir, "listed.img", last).await?;
+    let second = session
+        .boot(&BootRequest::halt_after(Epoch(last + 1)))
+        .await?;
+    let expected = expected_listing(&commits(&first), k);
+    ensure!(
+        listed(&second) == expected,
+        "after {last} commits, expected the last {k} epochs as RETAIN lines {expected:?}: {}",
+        second.summary()
+    );
+    let on_image: Vec<u64> = session
+        .disk()
+        .root_entries()?
+        .context("no root on the image")?
+        .iter()
+        .map(|entry| entry.epoch.0)
+        .collect();
+    ensure!(
+        on_image == (last + 2 - k..=last + 1).collect::<Vec<_>>(),
+        "after epoch {} the root retains {on_image:?}",
+        last + 1
+    );
+    ensure_halted(&second, Epoch(last + 1))?;
+    ensure_no_violations(&[first, second])
+}
+
+/// A boot into a retained epoch resumes that epoch's counter and commits one past the
+/// newest epoch, with the epoch it resumed as parent. Because the machine is
+/// deterministic, that commit holds the store the straight run committed after the
+/// epoch it resumed. The next boot lists the new epoch with its parent, and every
+/// retained epoch still reads back.
+pub async fn boot_into_the_past(rig: &Rig, dir: &Path) -> Result<()> {
+    const NEWEST: u64 = 5;
+    const PAST: u64 = 2;
+    let (session, first) = committed(rig, dir, "past.img", NEWEST).await?;
+    let straight = commits(&first);
+    let resumed = straight[usize::try_from(PAST - 1)?];
+    let following = straight[usize::try_from(PAST)?];
+    let next = Epoch(NEWEST + 1);
+    let past = session
+        .boot(&BootRequest::halt_after(next).with_resume_epoch(Epoch(PAST)))
+        .await?;
+    ensure!(
+        report(&past)?
+            == &SerialEvent::Resume {
+                epoch: resumed.0,
+                counter: resumed.1
+            },
+        "asked for epoch {PAST}: expected RESUME {} {}: {}",
+        resumed.0,
+        resumed.1,
+        past.summary()
+    );
+    let made = ensure_commits(&past, next.0, next.0)?;
+    ensure!(
+        made[0].1 == following.1,
+        "the commit after a boot into epoch {PAST} has counter {}, the straight run's \
+         epoch {} had {}: the machine is not deterministic: {}",
+        made[0].1,
+        following.0,
+        following.1,
+        past.summary()
+    );
+    ensure_halted(&past, next)?;
+    let entry = entry_of(session.disk(), next)?;
+    ensure!(
+        entry.parent == Epoch(PAST),
+        "epoch {next} was committed after a boot into epoch {PAST}, and its parent is {}",
+        entry.parent
+    );
+    ensure!(
+        values(&entry) == values(&entry_of(session.disk(), following.0)?),
+        "the store of epoch {next} differs from that of epoch {}, which the straight run \
+         committed after epoch {PAST}",
+        following.0
+    );
+    ensure_reads_back(session.disk(), "after a boot into the past")?;
+
+    let after = session
+        .boot(&BootRequest::halt_after(Epoch(next.0 + 1)))
+        .await?;
+    ensure!(
+        listed(&after).last() == Some(&(next.0, PAST, following.1)),
+        "expected RETAIN {next} {PAST} {} last: {}",
+        following.1,
+        after.summary()
+    );
+    ensure_halted(&after, Epoch(next.0 + 1))?;
+    ensure_no_violations(&[first, past, after])
+}
+
+/// A boot that names an epoch that aged out, or one that never existed, prints
+/// `NO SUCH EPOCH`, lists the retained epochs and halts at the newest, without
+/// counting or committing: it does not fall back to the newest in silence. On a blank
+/// image there is nothing to name, and the boot starts fresh.
+pub async fn an_epoch_not_retained_is_refused(rig: &Rig, dir: &Path) -> Result<()> {
+    let k = retention()?;
+    let newest = k + 2;
+    let (session, first) = committed(rig, dir, "refused.img", newest).await?;
+    let before = session.disk().read_bytes()?;
+    let mut boots = vec![first.clone()];
+    for (wanted, why) in [(1, "aged out"), (newest + 1, "never existed")] {
+        let what = format!("epoch {wanted}, which {why}");
+        let request = BootRequest::halt_after(Epoch(newest + 1))
+            .with_resume_epoch(Epoch(wanted))
+            .with_kill(KillPlan::at_event(
+                EventKind::Commit,
+                COMMITS_BEFORE_A_MISSED_HALT,
+            ));
+        let boot = session.boot(&request).await?;
+        ensure!(
+            report(&boot)? == &SerialEvent::NoSuchEpoch(Epoch(wanted)),
+            "{what}: expected NO SUCH EPOCH {wanted}: {}",
+            boot.summary()
+        );
+        ensure!(
+            listed(&boot) == expected_listing(&commits(&first), k),
+            "{what}: expected the retained epochs listed: {}",
+            boot.summary()
+        );
+        ensure!(
+            ticks(&boot).is_empty() && commits(&boot).is_empty(),
+            "{what}: the machine ran although it resumed nothing: {}",
+            boot.summary()
+        );
+        ensure_halted(&boot, Epoch(newest)).with_context(|| what.clone())?;
+        ensure!(
+            session.disk().read_bytes()? == before,
+            "{what}: the image changed"
+        );
+        boots.push(boot);
+    }
+    ensure_no_violations(&boots)?;
+
+    let blank = rig.blank(dir, "refused-blank.img")?;
+    let fresh = blank
+        .boot(&BootRequest::halt_after(Epoch(1)).with_resume_epoch(Epoch(3)))
+        .await?;
+    ensure_fresh_start(&fresh)?;
+    ensure!(
+        diagnostic_says(&fresh, "blank"),
+        "a blank image with an epoch named must be reported as blank: {}",
+        fresh.summary()
+    );
+    ensure_commits(&fresh, 1, 1)?;
+    ensure_halted(&fresh, Epoch(1))?;
+    ensure_no_violations(&[fresh])
+}
+
+/// The arena blocks the requests of a write log wrote.
+fn blocks_written(log: &Path, geometry: tardis_slot::Geometry) -> Result<BTreeSet<BlockNo>> {
+    let arena = 2 * geometry.slot_sectors..2 * geometry.slot_sectors + geometry.arena_sectors;
+    let mut blocks = BTreeSet::new();
+    for request in read_write_log(log)? {
+        let tardis_harness::LoggedRequest::Write { lba, sectors } = request else {
+            continue;
+        };
+        let end = lba.0.checked_add(sectors).context("a write past the end")?;
+        for sector in (lba.0..end).filter(|sector| arena.contains(sector)) {
+            blocks.insert(BlockNo((sector - arena.start) / BLOCK_SECTORS));
+        }
+    }
+    Ok(blocks)
+}
+
+/// A commit writes exactly the cells that changed, each into a block no retained epoch
+/// refers to; the first commit writes every cell.
+///
+/// The write log records the arena blocks the commit wrote. The cells that changed are
+/// those whose hash in the new entry differs from the parent's. A delta commit after a
+/// short interval changes fewer than half the cells.
+pub async fn a_commit_writes_only_the_cells_that_changed(rig: &Rig, dir: &Path) -> Result<()> {
+    let session = rig.blank(dir, "delta.img")?;
+    let geometry = session.disk().geometry();
+    let first_log = dir.join("delta-first.log");
+    let first = session
+        .boot(&BootRequest::halt_after(Epoch(1)).with_write_log(&first_log))
+        .await?;
+    ensure_halted(&first, Epoch(1))?;
+    let entry = entry_of(session.disk(), Epoch(1))?;
+    let all: BTreeSet<BlockNo> = entry.cells.iter().map(|(_, r)| r.block).collect();
+    let written = blocks_written(&first_log, geometry)?;
+    ensure!(
+        written == all && all.len() == entry.cells.len(),
+        "the first commit wrote the blocks {written:?}, its entry refers to {all:?}"
+    );
+
+    let mut boots = vec![first];
+    for epoch in 2..=3 {
+        let in_use = session.disk().root_blocks()?.context("no root")?;
+        let parent = entry_of(session.disk(), Epoch(epoch - 1))?;
+        let log = dir.join(format!("delta-{epoch}.log"));
+        let boot = session
+            .boot(&BootRequest::halt_after(Epoch(epoch)).with_write_log(&log))
+            .await?;
+        ensure_commits(&boot, epoch, epoch)?;
+        ensure_halted(&boot, Epoch(epoch))?;
+        let entry = entry_of(session.disk(), Epoch(epoch))?;
+        let changed: BTreeSet<BlockNo> = entry
+            .cells
+            .iter()
+            .zip(&parent.cells)
+            .filter(|((_, new), (_, old))| new.hash != old.hash || new.len != old.len)
+            .map(|((_, new), _)| new.block)
+            .collect();
+        let written = blocks_written(&log, geometry)?;
+        ensure!(
+            written == changed,
+            "commit {epoch} wrote the arena blocks {written:?}; the cells that changed are \
+             in {changed:?}: {}",
+            boot.summary()
+        );
+        ensure!(
+            written.is_disjoint(&in_use),
+            "commit {epoch} wrote blocks the root before it refers to: {:?}",
+            written.intersection(&in_use).collect::<Vec<_>>()
+        );
+        ensure!(
+            !changed.is_empty() && 2 * changed.len() < entry.cells.len(),
+            "commit {epoch} changed {} of {} cells; a delta after one interval is small",
+            changed.len(),
+            entry.cells.len()
+        );
+        boots.push(boot);
+    }
+    ensure_no_violations(&boots)
+}
+
+/// Every retained epoch can be resumed: a boot into each one, on a copy of the image,
+/// resumes its counter and then commits what the straight run committed after it.
+pub async fn every_retained_epoch_reads_back(rig: &Rig, dir: &Path) -> Result<()> {
+    let k = retention()?;
+    let newest = k + 2;
+    let (session, first) = committed(rig, dir, "readback.img", newest).await?;
+    let straight = commits(&first);
+    let retained = ensure_reads_back(session.disk(), "after a straight run")?;
+    ensure!(
+        retained.len() as u64 == k,
+        "expected {k} retained epochs, found {retained:?}"
+    );
+    let next = Epoch(newest + 1);
+    for epoch in retained {
+        let disk = copy_of(&session, &format!("readback-{epoch}.img"))?;
+        let copy = rig.session(disk);
+        let boot = copy
+            .boot(&BootRequest::halt_after(next).with_resume_epoch(epoch))
+            .await?;
+        let index = usize::try_from(epoch.0 - 1)?;
+        let (_, counter) = straight[index];
+        ensure!(
+            report(&boot)? == &SerialEvent::Resume { epoch, counter },
+            "asked for epoch {epoch}: expected RESUME {epoch} {counter}: {}",
+            boot.summary()
+        );
+        let made = ensure_commits(&boot, next.0, next.0)?;
+        if let Some((following, expected)) = straight.get(index + 1) {
+            ensure!(
+                made[0].1 == *expected
+                    && values(&entry_of(copy.disk(), next)?)
+                        == values(&entry_of(copy.disk(), *following)?),
+                "the commit after a boot into epoch {epoch} is not what the straight run \
+                 committed after it (epoch {following}, counter {expected}): {}",
+                boot.summary()
+            );
+        }
+        ensure_halted(&boot, next)?;
+        ensure_no_violations(&[first.clone(), boot])?;
+        std::fs::remove_file(copy.disk().path())?;
+    }
+    Ok(())
+}
+
+/// A block of the image that exactly the epochs `pick` selects refer to, among the
+/// blocks of the entries.
+fn block_referred_by(
+    entries: &[EntryImage],
+    pick: impl Fn(&EntryImage) -> bool,
+) -> Option<BlockNo> {
+    blocks_of(entries).into_iter().find(|block| {
+        entries.iter().all(|entry| {
+            let refers = entry.cells.iter().any(|(_, r)| r.block == *block);
+            refers == pick(entry)
+        })
+    })
+}
+
+/// Damage to one arena block is reported and affects exactly the epochs that refer to
+/// it (decision 9 of ADR 0002).
+///
+/// 1. A block only the newest epoch refers to: the boot prints a `# DAMAGED BLOCK` line
+///    for that epoch, resumes the one before it and commits.
+/// 2. The same image, with the newest epoch named: no substitute; the boot reports and
+///    halts.
+/// 3. A block every epoch refers to: `NO VALID CHECKPOINT`, a `damaged` line, a fresh
+///    start whose first commit is one past the newest epoch.
+pub async fn a_damaged_block_is_reported(rig: &Rig, dir: &Path) -> Result<()> {
+    const NEWEST: u64 = 3;
+    let (session, first) = committed(rig, dir, "block-base.img", NEWEST).await?;
+    let straight = commits(&first);
+    let entries = session.disk().root_entries()?.context("no root")?;
+    let k = Retention::new(retention()?).context("TARDIS_K is 0")?;
+
+    let newest_only = block_referred_by(&entries, |entry| entry.epoch == Epoch(NEWEST))
+        .context("no block only the newest epoch refers to")?;
+    let disk = copy_of(&session, "block-newest.img")?;
+    disk.corrupt_block(newest_only, Damage::Flip)?;
+    let read = disk.read_back(k)?.context("no root")?;
+    for epoch in &read {
+        ensure!(
+            epoch.store.is_err() == (epoch.epoch == Epoch(NEWEST)),
+            "block {} of epoch {NEWEST} damaged: epoch {} reads back as {:?}",
+            newest_only.0,
+            epoch.epoch,
+            epoch.store.as_ref().map(|_| "whole")
+        );
+    }
+    let damaged = rig.session(disk);
+    let named = damaged
+        .boot(
+            &BootRequest::halt_after(Epoch(NEWEST + 1))
+                .with_resume_epoch(Epoch(NEWEST))
+                .with_kill(KillPlan::at_event(
+                    EventKind::Commit,
+                    COMMITS_BEFORE_A_MISSED_HALT,
+                )),
+        )
+        .await?;
+    ensure!(
+        report(&named)? == &SerialEvent::NoValidCheckpoint
+            && diagnostic_says(&named, "damaged block")
+            && commits(&named).is_empty()
+            && ticks(&named).is_empty(),
+        "epoch {NEWEST}, named, has a damaged block: expected NO VALID CHECKPOINT, a \
+         DAMAGED BLOCK line and no run: {}",
+        named.summary()
+    );
+    ensure_halted(&named, Epoch(NEWEST))?;
+
+    let boot = damaged
+        .boot(&BootRequest::halt_after(Epoch(NEWEST + 1)))
+        .await?;
+    let (epoch, counter) = straight[straight.len() - 2];
+    let line = format!("in epoch {NEWEST} fails its check");
+    ensure!(
+        boot.diagnostics()
+            .any(|text| text.starts_with("DAMAGED BLOCK") && text.contains(&line)),
+        "damage to block {} was not reported with a DAMAGED BLOCK line for epoch {NEWEST}: {}",
+        newest_only.0,
+        boot.summary()
+    );
+    ensure!(
+        report(&boot)? == &SerialEvent::Resume { epoch, counter },
+        "expected RESUME {epoch} {counter}, the newest whole epoch: {}",
+        boot.summary()
+    );
+    ensure_commits(&boot, NEWEST + 1, NEWEST + 1)?;
+    ensure_halted(&boot, Epoch(NEWEST + 1))?;
+    ensure_no_failed_commits(&boot)?;
+    ensure!(
+        entry_of(damaged.disk(), Epoch(NEWEST + 1))?.parent == epoch,
+        "the commit after skipping epoch {NEWEST} does not have epoch {epoch} as parent"
+    );
+
+    let shared =
+        block_referred_by(&entries, |_| true).context("no block every retained epoch refers to")?;
+    let disk = copy_of(&session, "block-shared.img")?;
+    disk.corrupt_block(shared, Damage::Flip)?;
+    let shared_session = rig.session(disk);
+    let boot = shared_session
+        .boot(&BootRequest::halt_after(Epoch(NEWEST + 1)))
+        .await?;
+    ensure_fresh_start(&boot)?;
+    ensure!(
+        diagnostic_says(&boot, "damaged") && !diagnostic_says(&boot, "blank"),
+        "a block every epoch shares is damaged: a `# ` line must say damaged: {}",
+        boot.summary()
+    );
+    ensure!(
+        boot.diagnostics()
+            .filter(|text| text.starts_with("DAMAGED BLOCK"))
+            .count()
+            == entries.len(),
+        "expected a DAMAGED BLOCK line for each of the {} epochs: {}",
+        entries.len(),
+        boot.summary()
+    );
+    ensure_commits(&boot, NEWEST + 1, NEWEST + 1)?;
+    ensure_halted(&boot, Epoch(NEWEST + 1))?;
+    ensure_no_failed_commits(&boot)
+}
+
+/// Damage to the newer slot recovers the older root, and every epoch of it still reads
+/// back: on the host before the boot, and as the boot lists it. The lost epoch is
+/// committed again with the same counter.
+pub async fn a_damaged_slot_keeps_the_history(rig: &Rig, dir: &Path) -> Result<()> {
+    const NEWEST: u64 = 4;
+    let (session, first) = committed(rig, dir, "slot-history.img", NEWEST).await?;
+    let straight = commits(&first);
+    let newer = session.disk().inspect()?.newer().context("no valid slot")?;
+    for (name, region) in [
+        ("slot-history-header.img", Region::Header),
+        ("slot-history-payload.img", Region::Payload),
+    ] {
+        let disk = copy_of(&session, name)?;
+        disk.corrupt(newer, region, Damage::Flip)?;
+        let epochs = ensure_reads_back(&disk, name)?;
+        ensure!(
+            epochs == (1..NEWEST).map(Epoch).collect::<Vec<_>>(),
+            "{name}: the older root retains {epochs:?}"
+        );
+        let copy = rig.session(disk);
+        let boot = copy.boot(&BootRequest::halt_after(Epoch(NEWEST))).await?;
+        let (epoch, counter) = straight[straight.len() - 2];
+        ensure!(
+            report(&boot)? == &SerialEvent::Resume { epoch, counter },
+            "{name}: expected RESUME {epoch} {counter}: {}",
+            boot.summary()
+        );
+        ensure!(
+            listed(&boot) == expected_listing(&straight[..straight.len() - 1], retention()?),
+            "{name}: the epochs of the older root are not all listed: {}",
+            boot.summary()
+        );
+        let again = ensure_commits(&boot, NEWEST, NEWEST)?;
+        ensure!(
+            again[0] == straight[straight.len() - 1],
+            "{name}: epoch {NEWEST} committed again is {:?}, it was {:?}",
+            again[0],
+            straight[straight.len() - 1]
+        );
+        ensure_halted(&boot, Epoch(NEWEST))?;
+        ensure_no_failed_commits(&boot)?;
+        ensure_reads_back(copy.disk(), name)?;
+        std::fs::remove_file(copy.disk().path())?;
+    }
+    Ok(())
+}
+
+/// What a kill aimed at a commit left: the landing, the boot, and the session on the
+/// image it left.
+struct CutCommit {
+    session: BootSession,
+    boot: BootTranscript,
+    landing: KillLanding,
+}
+
+/// Boots a copy of `base` named `name` and kills it at the first change of the image
+/// after its boot report: inside the first commit of the boot.
+async fn cut_a_commit(rig: &Rig, base: &BootSession, name: &str) -> Result<CutCommit> {
+    let plan = KillPlan::AfterDiskChange {
+        kind: EventKind::BootReport,
+        nth: NonZeroU32::MIN,
+        changes: NonZeroU32::MIN,
+        delay: std::time::Duration::ZERO,
+    };
+    let disk = copy_of(base, name)?;
+    let before = disk.read_bytes()?;
+    let session = rig.session(disk);
+    let boot = session.boot(&BootRequest::kill(plan)).await?;
+    let after = session.disk().read_bytes()?;
+    let landing = classify_landing(&before, &after, session.disk().geometry(), &boot)?;
+    Ok(CutCommit {
+        session,
+        boot,
+        landing,
+    })
+}
+
+/// How many kills [`kills_inside_a_commit_keep_the_history`] sends.
+const CUT_ATTEMPTS: usize = 12;
+
+/// A kill inside a commit, in its block writes, before its commit point or after it,
+/// loses no retained epoch: the root on the image reads back whole, and the next boot
+/// resumes the newest epoch on it and commits above it.
+///
+/// The kills are sent at the first change of the image after the boot report; where
+/// each landed is read from the image. At least one must land in the block writes.
+pub async fn kills_inside_a_commit_keep_the_history(rig: &Rig, dir: &Path) -> Result<()> {
+    const NEWEST: u64 = 3;
+    let (base, first) = committed(rig, dir, "cut-base.img", NEWEST).await?;
+    let mut landings = Vec::new();
+    for attempt in 0..CUT_ATTEMPTS {
+        let cut = cut_a_commit(rig, &base, &format!("cut-{attempt}.img")).await?;
+        let what = format!("kill {attempt}, landed {:?}", cut.landing);
+        let epochs = ensure_reads_back(cut.session.disk(), &what)?;
+        let oldest_kept = epochs.first().copied().unwrap_or(Epoch(0));
+        ensure!(
+            epochs.contains(&Epoch(NEWEST)) && oldest_kept == Epoch(1),
+            "{what}: the root on the image retains {epochs:?}"
+        );
+        let newest = *epochs.last().context("no epoch")?;
+        let next = Epoch(newest.0 + 1);
+        let boot = cut.session.boot(&BootRequest::halt_after(next)).await?;
+        ensure!(
+            matches!(report(&boot)?, SerialEvent::Resume { epoch, .. } if *epoch == newest),
+            "{what}: expected RESUME {newest}: {}",
+            boot.summary()
+        );
+        ensure_commits(&boot, next.0, next.0).with_context(|| what.clone())?;
+        ensure_halted(&boot, next)?;
+        ensure_no_violations(&[first.clone(), cut.boot, boot]).with_context(|| what.clone())?;
+        landings.push(cut.landing);
+        std::fs::remove_file(cut.session.disk().path())?;
+    }
+    ensure!(
+        landings.contains(&KillLanding::InBlockWrites),
+        "none of {CUT_ATTEMPTS} kills sent at the first change of the image landed in the \
+         block writes of a commit: {landings:?}"
+    );
+    Ok(())
+}
+
+/// A commit fails, and the next boot names a retained epoch of the straight run: it
+/// resumes, and its `COMMIT` is above every epoch on the device, the one a failed commit
+/// left included. The epoch named is epoch 2, or the oldest the device still retains
+/// when the failing boot committed so often that epoch 2 aged out.
+pub async fn a_failed_commit_then_the_past(rig: &Rig, dir: &Path) -> Result<()> {
+    const NEWEST: u64 = 3;
+    let (base, first) = committed(rig, dir, "failed-past-base.img", NEWEST).await?;
+    let straight = commits(&first);
+    for (name, fault) in [
+        ("failed-past-all.img", DiskFault::FlushFails),
+        (
+            "failed-past-final.img",
+            DiskFault::FlushFailsOnce(NonZeroU32::new(3).context("3 is 0")?),
+        ),
+    ] {
+        let session = rig.session(copy_of(&base, name)?);
+        let request = BootRequest::kill(KillPlan::at_event(
+            EventKind::Tick,
+            TICKS_AFTER_ONE_FAILED_FLUSH,
+        ))
+        .with_disk_fault(fault);
+        let failing = session.boot(&request).await?;
+        ensure!(
+            diagnostic_says(&failing, "commit failed"),
+            "{name}: no commit failed: {}",
+            failing.summary()
+        );
+        let entries = session.disk().root_entries()?.context("no root")?;
+        let oldest = entries.first().map_or(Epoch(0), |entry| entry.epoch);
+        let newest_on_device = entries.last().map_or(Epoch(0), |entry| entry.epoch);
+        let past_epoch = oldest.0.max(2);
+        ensure!(
+            past_epoch <= NEWEST,
+            "{name}: the failing boot committed so often that no epoch of the straight run is \
+             retained: {}",
+            failing.summary()
+        );
+        let next = Epoch(newest_on_device.0 + 1);
+        let past = session
+            .boot(&BootRequest::halt_after(next).with_resume_epoch(Epoch(past_epoch)))
+            .await?;
+        let (epoch, counter) = straight[usize::try_from(past_epoch - 1)?];
+        ensure!(
+            report(&past)? == &SerialEvent::Resume { epoch, counter },
+            "{name}: expected RESUME {epoch} {counter}: {}",
+            past.summary()
+        );
+        ensure!(
+            listed(&past).last().map(|line| line.0) == Some(newest_on_device.0),
+            "{name}: the last RETAIN line is not epoch {newest_on_device}, the newest on the \
+             device: {}",
+            past.summary()
+        );
+        ensure_commits(&past, next.0, next.0).with_context(|| name.to_owned())?;
+        ensure_halted(&past, next)?;
+        ensure!(
+            entry_of(session.disk(), next)?.parent == epoch,
+            "{name}: epoch {next} does not have epoch {epoch} as parent"
+        );
+        ensure_reads_back(session.disk(), name)?;
+        ensure_no_violations_with_fault(&[first.clone(), failing, past], Some(1))
+            .with_context(|| name.to_owned())?;
+        std::fs::remove_file(session.disk().path())?;
+    }
+    Ok(())
+}
+
+/// After a boot into the past, the halt knob still means the first acknowledged commit
+/// at or after its epoch: the first commit is one past the newest, so a knob at or
+/// below it halts there.
+pub async fn the_halt_knob_after_a_boot_into_the_past(rig: &Rig, dir: &Path) -> Result<()> {
+    const NEWEST: u64 = 4;
+    const PAST: u64 = 2;
+    let (base, first) = committed(rig, dir, "halt-past-base.img", NEWEST).await?;
+    let next = Epoch(NEWEST + 1);
+    for knob in [PAST + 1, NEWEST, NEWEST + 1] {
+        let session = rig.session(copy_of(&base, &format!("halt-past-{knob}.img"))?);
+        let request = BootRequest::halt_after(Epoch(knob))
+            .with_resume_epoch(Epoch(PAST))
+            .with_kill(KillPlan::at_event(
+                EventKind::Commit,
+                COMMITS_BEFORE_A_MISSED_HALT,
+            ));
+        let boot = session.boot(&request).await?;
+        let what = format!("into epoch {PAST}, halt after epoch {knob}");
+        ensure!(
+            boot.end != BootEnd::Killed,
+            "{what}: the machine went on past its first commit, epoch {next}: {}",
+            boot.summary()
+        );
+        ensure_commits(&boot, next.0, next.0).with_context(|| what.clone())?;
+        ensure_halted(&boot, next).with_context(|| what.clone())?;
+        ensure_no_violations(&[first.clone(), boot]).with_context(|| what.clone())?;
+        std::fs::remove_file(session.disk().path())?;
+    }
+    Ok(())
+}
+
+/// A boot that names the newest epoch gives the same image as a boot that names none.
+pub async fn naming_the_newest_changes_no_bytes(rig: &Rig, dir: &Path) -> Result<()> {
+    const NEWEST: u64 = 3;
+    let (base, _) = committed(rig, dir, "name-newest-base.img", NEWEST).await?;
+    let unnamed = rig.session(copy_of(&base, "name-none.img")?);
+    let named = rig.session(copy_of(&base, "name-newest.img")?);
+    let next = Epoch(NEWEST + 1);
+    let a = unnamed.boot(&BootRequest::halt_after(next)).await?;
+    let b = named
+        .boot(&BootRequest::halt_after(next).with_resume_epoch(Epoch(NEWEST)))
+        .await?;
+    for boot in [&a, &b] {
+        ensure_halted(boot, next)?;
+        ensure_no_failed_commits(boot)?;
+    }
+    ensure!(
+        commits(&a) == commits(&b) && listed(&a) == listed(&b),
+        "naming the newest epoch changed what was printed: {} || {}",
+        a.summary(),
+        b.summary()
+    );
+    ensure_same_bytes(
+        unnamed.disk(),
+        named.disk(),
+        "a boot that names the newest epoch and one that names none",
+    )
+}
+
+/// A commit killed before its commit point leaves the live image, and the live image of
+/// every later epoch, as a run without it has them.
+pub async fn an_abandoned_commit_changes_no_live_bytes(rig: &Rig, dir: &Path) -> Result<()> {
+    const NEWEST: u64 = 3;
+    const LATER: u64 = 2;
+    let (base, _) = committed(rig, dir, "abandoned-base.img", NEWEST).await?;
+    let straight = rig.session(copy_of(&base, "abandoned-straight.img")?);
+    for attempt in 0..CUT_ATTEMPTS {
+        let cut = cut_a_commit(rig, &base, &format!("abandoned-{attempt}.img")).await?;
+        if !matches!(
+            cut.landing,
+            KillLanding::InBlockWrites | KillLanding::BeforeCommitPoint
+        ) {
+            std::fs::remove_file(cut.session.disk().path())?;
+            continue;
+        }
+        let what = format!("kill {attempt}, landed {:?}", cut.landing);
+        // Block writes leave the slots, and so the live image, as they were. A torn slot
+        // is outside the live image only once a later commit has written it again.
+        if cut.landing == KillLanding::InBlockWrites {
+            ensure!(
+                cut.session.disk().live_digest()? == base.disk().live_digest()?,
+                "{what}: the live image changed"
+            );
+        }
+        for epoch in NEWEST + 1..=NEWEST + LATER {
+            let request = BootRequest::halt_after(Epoch(epoch));
+            let a = cut.session.boot(&request).await?;
+            ensure_halted(&a, Epoch(epoch)).with_context(|| what.clone())?;
+            let b = straight.boot(&request).await?;
+            ensure_halted(&b, Epoch(epoch))?;
+            ensure!(
+                cut.session.disk().live_digest()? == straight.disk().live_digest()?,
+                "{what}: the live image at epoch {epoch} differs from the run without the \
+                 abandoned commit"
+            );
+        }
+        return Ok(());
+    }
+    bail!("in {CUT_ATTEMPTS} attempts no kill landed before the commit point of a commit")
+}
+
+/// The boots of [`determinism_with_history`]: to epoch 4, into epoch 2 and on to 6.
+async fn a_run_with_history(rig: &Rig, dir: &Path, name: &str) -> Result<BootSession> {
+    let (session, _) = committed(rig, dir, name, DETERMINISM_EPOCH).await?;
+    let last = Epoch(DETERMINISM_EPOCH + 2);
+    let boot = session
+        .boot(&BootRequest::halt_after(last).with_resume_epoch(Epoch(2)))
+        .await?;
+    ensure_halted(&boot, last)?;
+    ensure_no_failed_commits(&boot)?;
+    Ok(session)
+}
+
+/// Two runs from a blank image with the same boot into the past give byte-identical
+/// devices, and so byte-identical live images. Returns the image of the first run.
+pub async fn determinism_with_history(rig: &Rig, dir: &Path) -> Result<DiskImage> {
+    let a = a_run_with_history(rig, dir, "history-a.img").await?;
+    let b = a_run_with_history(rig, dir, "history-b.img").await?;
+    ensure_same_bytes(a.disk(), b.disk(), "two runs with a boot into the past")?;
+    ensure!(
+        a.disk().live_digest()? == b.disk().live_digest()?,
+        "the live images differ although the devices are identical"
+    );
+    Ok(a.disk().clone())
+}
+
+/// The text of the golden file of the live image after [`determinism_with_history`].
+pub fn golden_history_text(digest: &str) -> String {
+    format!(
+        "# BLAKE3 digest of the live image (both slots, then every arena block a valid root\n\
+         # refers to, in ascending order) after a run from a blank image to epoch {DETERMINISM_EPOCH},\n\
+         # a boot into epoch 2 and a run to epoch {}, for the default N and K and the image\n\
+         # geometry. Written by\n\
+         #   {BLESS_ENV}=1 cargo test -p tardis-harness --test qemu determinism::golden_history\n\
+         live {digest}\n",
+        DETERMINISM_EPOCH + 2
+    )
+}
+
+/// Compares the live digest with the golden file of [`golden_history_text`], or writes
+/// the file when `bless` is set.
+pub fn check_golden_history(file: &Path, digest: &str, bless: bool) -> Result<()> {
+    let expected = golden_history_text(digest);
+    let command = format!(
+        "{BLESS_ENV}=1 cargo test -p tardis-harness --test qemu determinism::golden_history"
+    );
+    if bless {
+        return std::fs::write(file, expected)
+            .with_context(|| format!("writing {}", file.display()));
+    }
+    let found = std::fs::read_to_string(file).with_context(|| {
+        format!(
+            "reading the golden file {}; generate it with `{command}` and commit it",
+            file.display()
+        )
+    })?;
+    let data = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(str::to_owned)
+            .collect()
+    };
+    ensure!(
+        data(&found) == data(&expected),
+        "the live image does not match the golden digest in {}: expected {:?}, found {:?}. \
+         After an intended change, write the file again with `{command}`.",
+        file.display(),
+        data(&found),
+        data(&expected)
     );
     Ok(())
 }

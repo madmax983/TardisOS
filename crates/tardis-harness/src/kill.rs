@@ -13,6 +13,8 @@ use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
+use tardis_slot::Epoch;
+
 use crate::serial::{EventKind, SerialEvent};
 
 /// The seed of a random schedule or of random damage.
@@ -242,6 +244,11 @@ pub struct ScheduleShape {
     pub max_event_delay: Duration,
     /// Highest `changes` of a kill that waits for the image to change.
     pub max_disk_changes: NonZeroU32,
+    /// Boots into the past: about one boot in four names an epoch up to this many back
+    /// from the newest retained one (see [`past_epoch`]). A depth at or beyond the
+    /// number of retained epochs names one that is not retained. `None`: every boot
+    /// resumes the newest.
+    pub max_past_depth: Option<u64>,
 }
 
 /// Plans for successive boots of one disk image.
@@ -251,6 +258,9 @@ pub struct KillSchedule {
     pub seed: Seed,
     /// One plan per boot, in order.
     pub boots: Vec<KillPlan>,
+    /// For the boot of the same index, how far back from the newest retained epoch it
+    /// asks to resume (see [`past_epoch`]); `None`, or no entry, asks for the newest.
+    pub past: Vec<Option<u64>>,
 }
 
 impl KillSchedule {
@@ -261,20 +271,66 @@ impl KillSchedule {
     /// the boot report, two for a `TICK`, three for a `COMMIT`, and three wait for the
     /// disk image to change after the boot report or a `COMMIT`; the last kind lands
     /// inside a commit. One delay in four is zero.
+    ///
+    /// The boots into the past are drawn after the plans, so a seed names the same
+    /// plans with and without them.
     #[must_use]
     pub fn random(seed: Seed, shape: &ScheduleShape) -> Self {
         let mut rng = SeededRng::new(seed);
         let count = rng.in_range(&shape.boots);
-        let boots = (0..count).map(|_| random_plan(&mut rng, shape)).collect();
-        Self { seed, boots }
+        let boots: Vec<KillPlan> = (0..count).map(|_| random_plan(&mut rng, shape)).collect();
+        let past = shape.max_past_depth.map_or_else(Vec::new, |max| {
+            boots
+                .iter()
+                .map(|_| (rng.up_to(3) == 0).then(|| rng.up_to(max)))
+                .collect()
+        });
+        Self { seed, boots, past }
+    }
+
+    /// How far back from the newest retained epoch boot `index` asks to resume.
+    #[must_use]
+    pub fn past_depth(&self, index: usize) -> Option<u64> {
+        self.past.get(index).copied().flatten()
+    }
+}
+
+/// The epoch that a boot `depth` back from the newest names, given the epochs the device
+/// retains, oldest first.
+///
+/// Depth 0 is the newest. A depth at or beyond the number retained names an epoch that
+/// is not retained: the one just below the oldest (it aged out) when there is one, and
+/// otherwise one above the newest (it never existed).
+#[must_use]
+pub fn past_epoch(depth: u64, retained: &[Epoch]) -> Epoch {
+    let count = retained.len() as u64;
+    if let Some(index) = count
+        .checked_sub(depth.saturating_add(1))
+        .and_then(|index| usize::try_from(index).ok())
+    {
+        return retained[index];
+    }
+    match retained.first() {
+        Some(oldest) if oldest.0 > 1 => Epoch(oldest.0 - 1),
+        _ => {
+            let newest = retained.last().map_or(0, |epoch| epoch.0);
+            Epoch(
+                newest
+                    .saturating_add(1)
+                    .saturating_add(depth.saturating_sub(count)),
+            )
+        }
     }
 }
 
 impl fmt::Display for KillSchedule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "seed {}:", self.seed)?;
-        for plan in &self.boots {
+        for (index, plan) in self.boots.iter().enumerate() {
             write!(f, " {plan}")?;
+            if let Some(depth) = self.past_depth(index) {
+                write!(f, "@past{depth}")?;
+            }
         }
         Ok(())
     }
@@ -351,6 +407,7 @@ mod tests {
             max_commits: nth(3),
             max_event_delay: Duration::from_millis(40),
             max_disk_changes: nth(4),
+            max_past_depth: Some(9),
         }
     }
 
@@ -480,11 +537,52 @@ mod tests {
                     delay: Duration::ZERO,
                 },
             ],
+            past: vec![None, Some(3)],
         };
         assert_eq!(
             schedule.to_string(),
-            "seed 9: never spawn+2000us Tick#3+5us Commit#2/write#4+0us"
+            "seed 9: never spawn+2000us@past3 Tick#3+5us Commit#2/write#4+0us"
         );
+    }
+
+    #[test]
+    fn a_boot_into_the_past_names_a_retained_epoch_or_one_that_is_not() {
+        let retained = [Epoch(4), Epoch(5), Epoch(7)];
+        assert_eq!(past_epoch(0, &retained), Epoch(7));
+        assert_eq!(past_epoch(1, &retained), Epoch(5));
+        assert_eq!(past_epoch(2, &retained), Epoch(4));
+        // Beyond the oldest: the epoch that aged out last.
+        assert_eq!(past_epoch(3, &retained), Epoch(3));
+        assert_eq!(past_epoch(u64::MAX, &retained), Epoch(3));
+        // Nothing aged out yet: an epoch that never existed.
+        let young = [Epoch(1), Epoch(2)];
+        assert_eq!(past_epoch(2, &young), Epoch(3));
+        assert_eq!(past_epoch(4, &young), Epoch(5));
+        assert_eq!(past_epoch(0, &[]), Epoch(1));
+        assert_eq!(past_epoch(2, &[]), Epoch(3));
+    }
+
+    #[test]
+    fn some_boots_go_into_the_past_and_the_plans_stay_what_the_seed_named() {
+        let without = ScheduleShape {
+            max_past_depth: None,
+            ..shape()
+        };
+        let mut past = 0;
+        for seed in 0..200 {
+            let with_past = KillSchedule::random(Seed(seed), &shape());
+            let plain = KillSchedule::random(Seed(seed), &without);
+            assert_eq!(with_past.boots, plain.boots);
+            assert!(plain.past.is_empty());
+            assert_eq!(with_past.past.len(), with_past.boots.len());
+            for index in 0..with_past.boots.len() {
+                if let Some(depth) = with_past.past_depth(index) {
+                    assert!(depth <= 9);
+                    past += 1;
+                }
+            }
+        }
+        assert!(past > 0);
     }
 
     #[test]

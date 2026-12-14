@@ -1,7 +1,7 @@
 # TardisOS Milestone 1: The Counter That Remembers
 
-Status: **draft for approval.** No code exists for this milestone. The nine open decisions
-at the end each carry a recommendation; nothing is built until they are chosen. The draft
+Status: **approved.** The owner chose the recommended option for all nine open decisions at
+the end; they are recorded in [ADR 0002](adr/0002-milestone-1-decisions.md). The draft
 has been through one adversarial review; what it changed is listed under
 "Review of the first draft".
 
@@ -425,7 +425,7 @@ tight; and J7.
 
 ## Definition of done
 
-- [ ] The nine open decisions are recorded in ADR 0002
+- [x] The nine open decisions are recorded in ADR 0002
 - [ ] The Verus epoch model verifies, lemmas 1 to 9 proved, no `assume`, and no trusted assumption beyond Milestone 0's
 - [ ] Every Milestone 0 gate is still green, `tardis-slot`'s proofs over the widened device model included
 - [ ] Every test in the RED table exists and passes

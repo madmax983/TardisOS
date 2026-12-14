@@ -1,9 +1,10 @@
 # TardisOS roadmap
 
 Status: **proposed.** Milestones 0 and 1 are done. This is the order proposed for the
-rest; each milestone gets its own design doc (`docs/milestone-N.md`) and ADR before it is
-built, as Milestones 0 and 1 did. The order and the scope of each milestone can change
-until its design doc is approved. The tracking issues on GitHub carry the same content.
+rest. Each milestone gets its own design doc (`docs/milestone-N.md`) and ADR before it is
+built, as Milestones 0 and 1 did; scope and order can change until that design doc is
+approved. Each milestone and each hardening item has a tracking issue on GitHub, linked
+below.
 
 ## Where the project stands
 
@@ -18,221 +19,302 @@ by page-table bits, the std port and HolyRust, and real hardware.
 
 The commandments of `docs/milestone-0.md` stand for every milestone below: no disk
 format, ping-pong slots, cells not sectors, an instruction-count trigger, determinism as
-a hard requirement, one address space in ring 0, HolyRust is real Rust.
+a hard requirement, one address space in ring 0, HolyRust is real Rust. Where a milestone
+would widen one of them, its section says so under "Open decisions".
 
 ## The order, and why
 
 ```mermaid
 flowchart TD
     M0[M0: the counter survives the plug]:::done --> M1[M1: epochs and deltas]:::done
-    M1 --> M2[M2: the persistent heap]
-    M2 --> M3[M3: names over cells]
-    M2 --> M4[M4: more than one task]
-    M3 --> M5[M5: input, and a shell]
-    M4 --> M5
-    M5 --> M6[M6: the std port]
-    M6 --> M7[M7: HolyRust on the machine]
-    M2 --> M8[M8: real hardware]
+    M1 --> M2[M2: tasks in Rust, kernel calls]
+    M2 --> M3[M3: the growing store]
+    M3 --> M4[M4: the persistent heap]
+    M4 --> M5[M5: names over cells]
+    M4 --> M6[M6: more than one task]
+    M5 --> M7[M7: input, and a shell]
+    M6 --> M7
+    M7 --> M8[M8: the std port]
+    M8 --> M9[M9: code generation on the machine]
+    M9 --> M10[M10: HolyRust on the machine]
+    M3 --> M11[M11: real hardware]
     H[Hardening: open at any time]
     classDef done fill:#dfd,stroke:#494
 ```
 
-- **The heap comes first** because everything after it allocates: a namespace is a map
-  in the heap, tasks need stacks and state of varying size, std needs an allocator.
-  It also retires the largest risk Milestone 1 left: the root grows as K × S, and
-  finding changed cells by comparing every byte is linear in the store.
-- **Names and tasks are independent** of each other and can be built in either order.
-  Names are proposed first because they are the smaller step and give later milestones
-  something to show.
-- **Input** is the first source of nondeterminism from outside the machine. It comes
-  after tasks because a shell is a second task, and before std because std's `stdin`
-  needs it.
-- **Real hardware** depends only on the heap milestone's geometry settling down. It is
-  placed last because it needs equipment and none of the other milestones need it, but
-  it can be started any time after Milestone 2.
+- **Rust tasks and kernel calls come first** because today's task is hand-written
+  assembly that may call nothing. Every later milestone needs a task that is compiled
+  Rust and can ask the kernel for a service.
+- **The store, then the heap.** Everything after them allocates: a namespace is a map
+  in the heap, tasks need stacks, std needs an allocator. The store milestone also
+  retires the largest risk Milestone 1 left, a root that grows as K x S.
+- **Names and tasks are independent** of each other. Names are proposed first because
+  they are the smaller step.
+- **Input** is the first nondeterminism from outside the machine. It follows tasks
+  because a shell is a second task, and comes before std because `stdin` needs it.
+- **Real hardware** depends only on the geometry, which Milestone 3 settles (including
+  whether the slots move off sector 0). It is listed last because it needs equipment
+  and nothing else depends on it.
 
-## Milestone 2: the persistent heap
+## Milestone 2: tasks written in Rust, and kernel calls
 
-**Goal.** The task's state is a heap of many cells that grows and shrinks, not a fixed
-table. A commit costs time and space in proportion to what changed.
+Tracking issue: [madmax983/TardisOS#5](https://github.com/madmax983/TardisOS/issues/5)
 
-**Demo.** A task builds a linked structure of thousands of nodes, the plug is pulled,
-and it resumes with the structure intact; a boot into the past shows the structure as it
-was then. The serial log shows a commit after a small change writing a handful of blocks
-out of thousands.
+**Goal.** The task is compiled Rust, not hand-written assembly, and it can call the kernel through one deterministic interface. Every later milestone needs both: a heap is an allocator the task calls, a namespace is a service, a scheduler interrupts tasks.
 
-**Spec and proof.**
-- The cell-id set varies between epochs: cells are created and freed. Milestone 1 fixed
-  the set; `delta_of`, `apply` and the retention lemmas are restated for it.
-- The root shares structure between epochs (a tree of map nodes in the arena, not K flat
-  maps), with the invariant that a retained epoch's map reads back whatever later
-  epochs do. The space bound is restated for live cells, not a fixed S.
-- An allocator whose state is itself in cells, so that it is checkpointed like anything
-  else, with the invariant that no two live objects overlap.
-- Running out of arena is now possible. It must be a refusal before the device is
-  touched, never a half-written commit.
+**Demo.** The Milestone 1 table task, rewritten in Rust and built as its own program, is loaded into cells and runs. It asks the kernel for something small through the call interface (for example the current epoch). Kill and resume work as before, and two runs give byte-identical checkpoints.
 
-**Tests.** Dirty tracking by page-table dirty bits checked against the byte comparison
-(the two must agree on every commit; a model fault that under-reports must be caught).
-Kill campaign over a growing and shrinking heap. Determinism of the live image.
-Benchmark: commit cost against the number of changed cells, flat in the store size.
+**Spec, proof and scope.**
+- Today's kernel rules say the task is position-independent assembly and that, while the task runs, no kernel service and no interrupt source exists (`crates/tardis-kernel/CLAUDE.md`). This milestone reopens those two rules on purpose and replaces them with stated ones.
+- A loader that places a task's code and data in cells, so that the code is checkpointed like any other state.
+- The call interface as a specification: what a call may read and write, that it is a function of the machine state alone, and how the instruction-count trigger accounts for instructions run in the kernel on the task's behalf (`task::RESUME_PATH` arithmetic).
+- A checkpoint taken while no call is in progress, or a stated rule for one that is.
 
-**Open decisions.** Page-table dirty bits or write-protect faults; the shape of the
-shared map (radix tree, B-tree, HAMT); block size and whether cells may span blocks;
-what the kernel does when the arena is full (refuse the commit and halt, or drop the
-oldest epoch early).
+**Tests.**
+- Golden digests re-blessed on purpose, with two-host determinism.
+- The kill campaign of Milestone 1 against the Rust task.
+- A model fault where a kernel call leaks boot-dependent state into the task must be caught.
 
-## Milestone 3: names over cells
+**Open decisions.**
+- How a task is built and linked (its own target or the kernel's, position-independent or loaded at a fixed address).
+- The call mechanism: a plain function-pointer table (one address space, ring 0) or a trap.
+- Whether kernel-side instructions count toward N.
 
-**Goal.** The commandment "names over cells": a path-to-cell map that lives in the
-persistent heap. No disk format is added; the namespace is ordinary heap data.
+**Depends on.** Milestone 1.
 
-**Demo.** The task writes values under names, the plug is pulled, the names are still
-there. A boot into the past shows a name with its old value. A name bound in a commit
-that was cut is absent, never half-bound.
+## Milestone 3: the growing store
 
-**Spec and proof.** The namespace as a map from paths to cell ids with `bind`, `lookup`,
-`unbind`, `list`. Invariants: every bound name refers to a live cell; the cell of a
-bound name is never freed; a lookup in epoch E answers from epoch E's map. The executable
-map refines the model.
+Tracking issue: [madmax983/TardisOS#6](https://github.com/madmax983/TardisOS/issues/6)
 
-**Tests.** Property tests of the map against a model; kill campaign with concurrent
-binds; `RETAIN` extended or a new serial line so the harness can read a name's value in
-any retained epoch; fuzz of whatever byte encoding the map has.
+**Goal.** The set of cells varies from epoch to epoch, and the root shares structure between epochs. Milestone 1 fixed the cell set and kept K flat maps, so the root grows as K x S (the first risk listed in `docs/milestone-1.md`).
 
-**Open decisions.** Flat names or a hierarchy; whether a directory is a cell holding a
-map or the map is one structure; per-name history queries ("this name in epoch E") as a
-kernel service or left to booting into the past; garbage collection of unnamed cells
-or explicit free.
+**Demo.** A task creates and frees thousands of cells over many epochs. The plug is pulled; it resumes. A boot into the past shows the cell set as it was then. The serial log shows the root's size staying small while the store grows.
 
-## Milestone 4: more than one task
+**Spec, proof and scope.**
+- `delta_of`, `apply` and the retention lemmas of `tardis-epoch` restated for cells that are created and freed.
+- A root that shares map structure between epochs, with the invariant that a retained epoch's map reads back whatever later epochs do. Changed cells are still found by comparing bytes.
+- The space bound restated for live cells instead of a fixed S. Running out of arena becomes possible: it must be a refusal before the device is touched, never a half-written commit. The proved retention guarantee (the root holds the last K epochs that reached their commit point) is kept.
+- Each map node is checked through a hash held by its parent, with no assumption that a hash identifies its block, as in Milestone 1.
 
-**Goal.** Several tasks in one address space, scheduled deterministically, checkpointed
-as one consistent cut.
+**Tests.**
+- Property tests of the map against the flat model; fuzz of the new root and node decoders.
+- Kill campaign over a store that grows and shrinks; arena-full refusal; determinism of the live image.
+- Benchmark: root bytes written per commit against store size.
 
-**Demo.** Two tasks, a producer and a consumer sharing a queue in the heap. Pull the
-plug anywhere; after resume the two agree on the queue (nothing lost, nothing consumed
-twice). Two runs from the same state give byte-identical checkpoints.
+**Open decisions.**
+- **Map nodes as arena blocks widen "no disk format" a second time.** Milestone 1 already called its own widening "the decision to look at hardest". The owner must approve this one explicitly, or choose a design that keeps the whole map in the slot.
+- The shape of the shared map (radix tree, B-tree, HAMT).
+- **Decide the sector-0 question here, not in the hardware milestone.** Limine writes sector 0 of every disk the firmware lists, which is slot A's header. Moving the slots off sector 0 is a geometry change that alters every checkpoint; if it is to happen, it should happen with this milestone's geometry change so that the geometry changes once.
+- Not open: cells stay one block each (ADR 0002 decision 4 rejected variable extents because they bring compaction), and an epoch is never dropped early to make room.
 
-**Spec and proof.** The scheduler as a state machine whose only clock is instruction
-counts: the interleaving is a function of the starting state and the time slice. A
-checkpoint is taken at a point where every task's context is saved, and resume restores
-all of them or none. Invariant: a checkpoint never holds one task's state from before a
-shared write and another's from after it.
+**Depends on.** Milestone 2.
 
-**Tests.** Determinism with several tasks (golden digests); kill campaign with the
-producer and consumer checker; a model fault that checkpoints tasks at different instants
-must be caught; a task that faults does not take the others' state with it past a
-commit.
+## Milestone 4: the persistent heap
 
-**Open decisions.** Pre-emption by the instruction-count trigger or cooperative yields
-only; one time slice or per-task; what happens to a task that faults (ring 0, one
-address space: there is no isolation to fall back on); spawning and exiting tasks, and
-where their stacks come from.
+Tracking issue: [madmax983/TardisOS#7](https://github.com/madmax983/TardisOS/issues/7)
 
-## Milestone 5: input, and a shell
+**Goal.** An allocator whose own state lives in cells, so that the heap is checkpointed like anything else, and a commit whose cost follows what changed.
 
-**Goal.** Bytes from outside (serial, then the keyboard) reach tasks without breaking
-determinism or durability, and a small shell uses them to drive the namespace.
+**Demo.** A Rust task builds a linked structure of thousands of nodes with `alloc`. The plug is pulled; the structure is intact after resume, and as it was in the past after a boot into the past. A commit after a small change writes a handful of blocks out of thousands and takes time in proportion.
 
-**Demo.** Type at a prompt: bind a name, list names, read a name as of an earlier epoch.
-Pull the plug mid-line; after resume the committed part of the session is there. Replay
-the recorded input against the same starting image and get byte-identical checkpoints.
+**Spec, proof and scope.**
+- Part A, the allocator: its state is in cells; no two live objects overlap; free and allocate are functions of the heap state alone (determinism).
+- Part B, dirty tracking, as an optimisation checked against Part A's byte comparison. The invariant is that the dirty set is a **superset** of `delta_of(parent, next)` (a store of the same value sets the dirty bit, and so do the kernel's own writes in restore), and the delta is found by comparing only the dirty pages. ADR 0002 decision 3 requires that the delta itself is unchanged.
+- Clearing a dirty bit needs a TLB invalidation, or a later write may not set it again.
 
-**Spec and proof.** Input enters at instruction-count stamps and is recorded in the
-checkpointed state before a task sees it. Determinism is restated: same starting state,
-same N **and the same input log** give identical checkpoints. An input acknowledged to
-a task is in the checkpoint that contains its effect.
+**Tests.**
+- A model fault that drops a dirty page must be caught by comparison with the full byte delta.
+- Kill campaign over the heap workload; golden digests; commit-cost benchmark, flat in the store size.
+- Dirty-bit determinism is a property of QEMU's software page walker. Say so, and do not claim it for hardware.
 
-**Tests.** Record and replay, compared byte for byte; kills between an input's arrival
-and the next commit (the input is either wholly in the past of the resumed state or
-not there, and never applied twice); the harness scripts the serial side.
+**Open decisions.**
+- Page-table dirty bits or write-protect faults.
+- The allocator's design (size classes, free lists in cells).
+- Whether a debug build keeps checking dirty tracking against the byte comparison on every commit.
 
-**Open decisions.** Where the stamp comes from under QEMU (`icount` makes arrival times
-reproducible only with record/replay); whether output is also journaled (so that a
-resumed machine does not print twice); the shell's command set.
+**Depends on.** Milestone 3.
 
-## Milestone 6: the std port
+## Milestone 5: names over cells
 
-**Goal.** "HolyRust is real Rust": ordinary Rust programs that use `std` build for a
-TardisOS target and run as tasks.
+Tracking issue: [madmax983/TardisOS#8](https://github.com/madmax983/TardisOS/issues/8)
 
-**Demo.** An unmodified small program using `Vec`, `String`, `std::fs` and `println!`
-is built on the host for the TardisOS target, loaded, and run. Its files are names in
-the namespace. Pull the plug while it runs; it continues.
+**Goal.** The commandment "names over cells": a path-to-cell map that lives in the persistent heap. No disk format is added; the namespace is ordinary heap data.
 
-**Scope.** A target specification; the std platform layer: allocation on the persistent
-heap, `fs` over the namespace, `io` over the serial and input layer, `time` from the
-instruction count, `thread` over tasks, and a stated answer for what is absent (`net`,
-`process`). A loader that places a program's code and data in cells.
+**Demo.** The task writes values under names, the plug is pulled, the names are still there. A boot into the past shows a name with its old value. A name bound in a commit that was cut is absent, never half-bound.
 
-**Tests.** The parts of the std test suite that apply; determinism of a std program;
-kill campaign over a program doing file writes, with the namespace checker of
-Milestone 3.
+**Spec, proof and scope.**
+- The namespace as a map from paths to cell ids with `bind`, `lookup`, `unbind` and `list`.
+- Invariants: every bound name refers to a live cell; the cell of a bound name is never freed; a lookup in epoch E answers from epoch E's map.
+- The executable map refines the model.
 
-**Open decisions.** Maintain a fork of std or a platform layer out of tree with
-`build-std`; panics (abort, or unwind inside ring 0); whether loaded code is itself
-checkpointed in cells (then a program survives the plug without being loaded again)
-or loaded fresh; what `Instant` and `SystemTime` mean when time is an instruction count
-and a boot can go into the past.
+**Tests.**
+- Property tests against a model; fuzz of any byte encoding the map has.
+- Kill campaign over a sequence of binds and unbinds (one task; concurrency arrives with the next milestone).
+- A serial line through which the harness reads a name's value in any retained epoch.
 
-## Milestone 7: HolyRust on the machine
+**Open decisions.**
+- Flat names or a hierarchy. The std port maps `std::fs` onto this namespace, and `create_dir` and `read_dir` need a hierarchy or an encoding of one: decide with that in mind.
+- Whether a directory is a cell holding a map or the whole namespace is one structure.
+- Garbage collection of unnamed cells, or explicit free.
 
-**Goal.** Rust is compiled and run inside TardisOS: source in, running code out, with
-no host in the loop.
+**Depends on.** Milestone 4.
 
-**Demo.** At the shell, type a Rust function, run it, change it, run it again. Pull the
-plug; the definitions are still there. Boot into the past; the old definition is back.
+## Milestone 6: more than one task
 
-**Scope.** A code generator in the system (ADR 0001 chose x86_64 partly because "it
-suits a later Cranelift JIT"); compiled code lives in cells and is named; a front end.
-This milestone is large and its design doc should split it: first Cranelift running in
-the kernel on IR built by hand, then a front end.
+Tracking issue: [madmax983/TardisOS#9](https://github.com/madmax983/TardisOS/issues/9)
 
-**Open decisions.** The front end is the hard one: port rustc itself, use an
-interpreter for a subset first, or compile on the host and JIT only the last stage.
-Whether compilation is deterministic enough to keep the determinism commandment for
-compiled code, or whether compiled code is treated as input.
+**Goal.** Several tasks in one address space, scheduled deterministically, checkpointed as one consistent cut.
 
-## Milestone 8: real hardware
+**Demo.** A producer and a consumer share a queue in the heap. Pull the plug anywhere; after resume the two agree on the queue (nothing lost, nothing consumed twice). Two runs from the same state give byte-identical checkpoints.
+
+**Spec, proof and scope.**
+- The scheduler as a state machine whose only clock is instruction counts: the interleaving is a function of the starting state and the time slice.
+- A checkpoint is taken where every task's context is saved; resume restores all of them or none. A checkpoint never holds one task's state from before a shared write and another's from after it.
+- No per-task containment is claimed: with one address space in ring 0 a faulting task may already have written another's cells. The checkable property is that a fault stops the commit, and the machine resumes from the last acknowledged epoch.
+
+**Tests.**
+- Determinism with several tasks (golden digests).
+- Kill campaign with the producer and consumer checker.
+- A model fault that checkpoints tasks at different instants must be caught; a task fault must lead to no commit.
+
+**Open decisions.**
+- Pre-emption by the instruction-count trigger, or cooperative yields only.
+- One time slice or one per task.
+- Spawning and exiting tasks, and where stacks come from.
+
+**Depends on.** Milestone 4. Independent of Milestone 5; the two can be built in either order.
+
+## Milestone 7: input, and a shell
+
+Tracking issue: [madmax983/TardisOS#10](https://github.com/madmax983/TardisOS/issues/10)
+
+**Goal.** Bytes from outside reach tasks without breaking determinism or durability, and a small shell uses them to drive the namespace.
+
+**Demo.** Type at a prompt: bind a name, list names, read a name as of an earlier epoch. Pull the plug mid-session; after resume every input the machine acknowledged is there, once. Feed the recorded input log to a fresh boot of the same starting image and get byte-identical checkpoints.
+
+**Spec, proof and scope.**
+- Input is the first nondeterminism from outside. It is taken only at the trigger (polled at a checkpoint or time-slice boundary), never by an asynchronous interrupt, and recorded in checkpointed state with its instruction-count stamp before a task sees it.
+- Determinism restated: the same starting state, the same N **and the same input log** give identical checkpoints.
+- An acknowledgement line (in the style of `INPUT <seq>` after the commit that contains it), so that the harness can judge "never lost after the acknowledgement, never applied twice". Input received but not yet committed is lost by a crash, and the sender must be able to tell.
+- A kernel replay mode that reads an input log (through `fw_cfg`) and injects each entry at its stamp. This is the determinism test. QEMU's own record/replay is not used: it needs `blkreplay` on the disk, which conflicts with the pinned drive line and the kill harness, and under `-icount` the arrival time of live chardev input depends on the host.
+
+**Tests.**
+- Record on one run, replay on another, compare byte for byte.
+- Kills between an input's arrival and the next commit.
+- COM1 stays the test oracle with its line contract; the shell talks on a second UART (COM2) or the contract is extended explicitly.
+
+**Open decisions.**
+- Whether output is journaled too, so that a resumed machine does not print twice.
+- COM2 or an extended COM1 contract.
+- The shell's command set; keyboard and framebuffer console now or later.
+
+**Depends on.** Milestones 5 and 6.
+
+## Milestone 8: the std port
+
+Tracking issue: [madmax983/TardisOS#11](https://github.com/madmax983/TardisOS/issues/11)
+
+**Goal.** "HolyRust is real Rust": ordinary Rust programs that use `std` build for a TardisOS target and run as tasks.
+
+**Demo.** An unmodified small program using `Vec`, `String`, `std::fs` and `println!` is built on the host for the TardisOS target, loaded, and run. Its files are names in the namespace. Pull the plug while it runs; it continues.
+
+**Spec, proof and scope.**
+- Part A: the target, the loader, `alloc` on the persistent heap and `io` over the input layer. Gate: `println!` and `Vec` programs from a fixed list.
+- Part B: `fs` over the namespace. Gate: a fixed list of file programs, run under the kill campaign with the namespace checker.
+- Part C: `thread` over tasks, and `time`. Gate: a fixed list again.
+- A stated answer for what is absent (`net`, `process`).
+- A std backend for a new OS lives inside std (`library/std/src/sys`), so this needs a patched std: a fork, or a tier-3 target sent upstream, built with nightly `-Zbuild-std` and a target JSON. The nightly dependency is part of the decision.
+
+**Tests.**
+- Each part's gate is a named list of programs or std tests, written into the design doc before the part is built.
+- Determinism of a std program; kill campaign over file writes.
+
+**Open decisions.**
+- Fork of std or an upstream tier-3 target.
+- Panics: abort, or unwinding inside ring 0.
+- What `Instant` and `SystemTime` mean when time is an instruction count and a boot can go into the past.
+- Whether loaded code is checkpointed in cells (Milestone 2 says yes for tasks; confirm for std programs).
+
+**Depends on.** Milestones 5, 6 and 7.
+
+## Milestone 9: code generation on the machine
+
+Tracking issue: [madmax983/TardisOS#12](https://github.com/madmax983/TardisOS/issues/12)
+
+**Goal.** Machine code is generated inside TardisOS and lives in named cells.
+
+**Demo.** At the shell, define a function from a small hand-built intermediate form, run it, redefine it, run it again. Pull the plug; the definition is still there. Boot into the past; the old definition is back. Generating the same function twice gives the same bytes.
+
+**Spec, proof and scope.**
+- `cranelift-codegen` running inside TardisOS, emitting into cells, with an in-system loader. `cranelift-jit` and `cranelift-module` are not usable as they are: they rely on OS memory mapping.
+- Check first what `cranelift-codegen` needs from its platform (its `no_std` state, or std from Milestone 8). This is a spike to do before the design doc is written.
+- Code generation must be deterministic, or generated code must be treated as recorded input. The determinism commandment decides which.
+
+**Tests.**
+- Golden bytes for generated functions on two hosts.
+- Kill campaign across define, run and redefine.
+
+**Open decisions.**
+- Cranelift or a simpler code generator first.
+- How generated code is named, versioned and freed.
+
+**Depends on.** Milestone 8 (or Milestone 7 if the code generator can run without std).
+
+## Milestone 10: HolyRust on the machine
+
+Tracking issue: [madmax983/TardisOS#13](https://github.com/madmax983/TardisOS/issues/13)
+
+**Goal.** Rust source is compiled and run inside TardisOS, with no host in the loop.
+
+**Demo.** At the shell, type a Rust function, run it, change it, run it again. Pull the plug; it is still there.
+
+**Spec, proof and scope.**
+- The front end is the hard part and gets its own design doc: port rustc itself, start with an interpreter or a subset, or keep the front end on the host for a while and generate only the last stage on the machine.
+- Whatever is chosen must keep "HolyRust is real Rust": no dialect that real Rust tools reject.
+
+**Tests.**
+- Defined by the design doc; at least a fixed list of programs that must compile and run in the system, and the kill campaign across an edit and run session.
+
+**Open decisions.**
+- Which front end.
+- Whether compilation is deterministic enough to fall under the determinism commandment, or its output is recorded input.
+
+**Depends on.** Milestone 9.
+
+## Milestone 11: real hardware
+
+Tracking issue: [madmax983/TardisOS#14](https://github.com/madmax983/TardisOS/issues/14)
 
 **Goal.** The Milestone 0 demo on a physical PC: pull the actual plug.
 
-**Demo.** A recorded run on a spare PC with a power switch on a timer: hundreds of
-real power cuts, every boot resumes a committed epoch.
+**Demo.** A recorded run on a spare PC with its power on a timed switch: N real power cuts, and no acknowledged epoch is ever lost.
 
-**Scope.** This closes the items ADR 0001 lists as trusted or not verified:
-- The bootloader writes sector 0 of every disk the firmware lists, which is slot A's
-  header. Use a bootloader that does not write, or move the slots off sector 0.
-- A driver for a real disk (AHCI or NVMe), and evidence about what its flush guarantees.
-  The three device assumptions in `tardis-slot/src/axioms.rs` are claims about QEMU
-  today.
-- The checkpoint trigger: the instruction count comes from a performance counter on
-  hardware, and its determinism there is an open question (ADR 0001 rejected
-  performance-counter interrupts "for now").
-- A rig that cuts power at scheduled instants and a harness mode that drives it.
+**Spec, proof and scope.**
+- Part A, boot and a disk driver. A bootloader that does not write the checkpoint disk, or slots off sector 0 (decided in Milestone 3). A driver for a real disk class (AHCI or NVMe).
+- Part B, the rig and the campaign. A power switch the harness drives, and a harness mode for it. The pass criterion is a number: N power cuts with no acknowledged epoch lost.
+- This closes what ADR 0001 lists as trusted or not verified for hardware: the first two device assumptions in `tardis-slot/src/axioms.rs` (a crash spares sectors that were not being written; a flush makes writes durable) are facts about QEMU's device today, and the read-after-a-failed-request contract that recovery relies on was tried only with `blkdebug`. The third assumption is about the hash and does not depend on the device.
+- Hardware is held to durability only. Performance-counter overflow interrupts skid, so the instant of a checkpoint, and with it the register bytes, is not reproducible. Byte-for-byte determinism stays a claim about the reference machine unless counted safe points are adopted (ADR 0001 rejected both "for now").
 
-**Open decisions.** UEFI or BIOS; which disk class; whether byte-for-byte determinism is
-claimed on hardware or only on the reference machine, with hardware held to durability
-alone.
+**Tests.**
+- The campaign itself, and fault evidence for the driver's flush and failed-request behaviour.
+
+**Open decisions.**
+- UEFI or BIOS.
+- Which disk class and which machine.
+- The checkpoint trigger on hardware: a performance counter with skid, or counted safe points.
+
+**Depends on.** Milestone 3 for the geometry. Part A can start any time after that; the milestone is listed last because it needs equipment and nothing else depends on it.
 
 ## Hardening, open at any time
 
 Small items that do not wait for a milestone:
 
-- Run the hand-started `kill-campaign` CI job on GitHub. It has been skipped in every
-  run so far.
-- Determinism on a second QEMU version and a second CPU vendor. Both hosts so far run
-  QEMU 8.2.2 from the same Ubuntu package.
-- Durability across a host crash or host power loss, not only a QEMU process kill.
-- Retention policies other than "the last K": pinned epochs, and a thinning policy that
-  keeps a sparse deep history. Milestone 1 made the policy one pure function so that it
-  can be swapped.
-- Bit rot in a block every epoch shares is reported but not survived (ADR 0002,
-  decision 9). Decide whether to mirror such blocks.
-- `cargo llvm-cov` for `tardis-slot` has twice printed a low total when run next to
-  other jobs and the right one when run alone. Find out why.
-- `scripts/test-verify-guard.sh` does not cover the result parser of `verify.sh`, which
-  is how coloured Cargo output broke CI once.
-- Fuzzing found no new coverage in its hour on the `tardis-epoch` decoders. Seed the
-  corpus with valid roots, or write a structure-aware fuzzer.
+- Run the kill-campaign CI job on GitHub: [madmax983/TardisOS#15](https://github.com/madmax983/TardisOS/issues/15)
+- Check determinism on a second QEMU version and CPU vendor: [madmax983/TardisOS#16](https://github.com/madmax983/TardisOS/issues/16)
+- Check that the firmware leaves the checkpoint disk alone on other firmware: [madmax983/TardisOS#17](https://github.com/madmax983/TardisOS/issues/17)
+- Test durability across a host crash: [madmax983/TardisOS#18](https://github.com/madmax983/TardisOS/issues/18)
+- Retention policies other than the last K: [madmax983/TardisOS#19](https://github.com/madmax983/TardisOS/issues/19)
+- Decide whether to survive bit rot in a block every epoch shares: [madmax983/TardisOS#20](https://github.com/madmax983/TardisOS/issues/20)
+- Find out why tardis-slot coverage sometimes prints a low total: [madmax983/TardisOS#21](https://github.com/madmax983/TardisOS/issues/21)
+- Cover the result parser of verify.sh in the guard test: [madmax983/TardisOS#22](https://github.com/madmax983/TardisOS/issues/22)
+- Give the tardis-epoch decoder fuzzers a better corpus: [madmax983/TardisOS#23](https://github.com/madmax983/TardisOS/issues/23)

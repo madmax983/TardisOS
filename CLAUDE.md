@@ -7,6 +7,8 @@ Milestone 1 (the last K epochs, delta commits, boots into the past) is designed 
 `crates/tardis-epoch` and used by the kernel. Evidence for both milestones is in
 `docs/evidence/` (Milestone 1 files start with `milestone-1-`) and `docs/demo/`
 (Milestone 1 in `docs/demo/milestone-1/`); do not overwrite the Milestone 0 files.
+What comes after Milestone 1 is proposed in `docs/roadmap.md`, with a tracking issue
+on GitHub for each milestone and hardening item.
 Each crate has its own `CLAUDE.md` with the rules and the things that bite there:
 `crates/tardis-slot/CLAUDE.md`, `crates/tardis-epoch/CLAUDE.md`,
 `crates/tardis-kernel/CLAUDE.md`, `crates/tardis-harness/CLAUDE.md`.
